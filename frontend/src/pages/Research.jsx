@@ -25,7 +25,7 @@ export default function Research() {
     const r = await act(() => api('/ideas/generate', { method: 'POST', body: { research_run_id: sel, n: 10 } }), 'Generating ideas from this research…')
     nav('/ideas?job=' + r.job_id)
   }
-  const res = run.data?.result
+  const res = run.data?.result?.queries ? run.data.result : null  // empty {} while a run is still in progress
   return <div className="page">
     <div className="head"><div><h1>Viral <em>Research</em></h1><p>Finds high-performing e-commerce shorts and channels through the official YouTube Data API. Every number below is labelled verified, estimated or unavailable. Nothing is invented.</p></div></div>
     {yt && yt.state === 'not_configured' && <div className="note" style={{ marginBottom: 16 }}>YouTube Data API key is missing, so research cannot run. Add it in <a href="/integrations">Integrations</a> (free, 10,000 units/day).</div>}

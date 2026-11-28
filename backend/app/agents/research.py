@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from ..db import SessionLocal, ResearchRun, Competitor
 from ..providers import youtube, claude
 from ..util import StageError
+from ..store import video_language
 from .schemas import OpportunityList
 
 CATEGORY_QUERIES = {
@@ -27,6 +28,18 @@ CATEGORY_QUERIES = {
 NICHE_WORDS = {"amazon", "fba", "fbm", "shopify", "dropshipping", "alibaba", "yiwu", "guangzhou", "china", "sourcing",
                "wholesale", "private", "label", "ppc", "listing", "product", "ecommerce", "e-commerce", "seller",
                "supplier", "factory", "brand", "1688", "ai", "automation", "shipping"}
+
+
+AUDIENCE = {
+    "roman_urdu": ("Roman Urdu short videos (audience: Pakistani/Indian/Gulf e-commerce beginners and sellers targeting Amazon\n"
+                   "Saudi Arabia, UAE, USA, UK, Canada, Australia, Japan; Shopify; China sourcing)."),
+    "english": ("English short videos (audience: English-speaking e-commerce beginners and sellers worldwide, mainly\n"
+                "USA, UK, Canada, Australia and the Gulf; Amazon, Shopify, China sourcing)."),
+}
+
+
+def _audience():
+    return AUDIENCE[video_language()]
 
 
 def _iso_age_days(ts):
@@ -79,8 +92,7 @@ def _deterministic_rank(videos, limit=20):
 
 
 STRATEGIST_SYSTEM = """You are the Content Strategist for an e-commerce education creator who makes 30-50 second
-Roman Urdu short videos (audience: Pakistani/Indian/Gulf e-commerce beginners and sellers targeting Amazon
-Saudi Arabia, UAE, USA, UK, Canada, Australia, Japan; Shopify; China sourcing).
+{audience}
 You receive REAL video data from the YouTube Data API. Rank the strongest video opportunities.
 Rules:
 - Use only the videos provided. Every opportunity's source_urls must be copied exactly from the provided urls.
@@ -101,7 +113,10 @@ def run(run_id, log=print):
             raise StageError("Viral research needs the YouTube Data API key (Integrations). No results were generated.")
         queries = [query] if query else []
         for c in cats or ["Amazon", "China Sourcing", "Product Hunting"]:
-            queries += CATEGORY_QUERIES.get(c, [])[:2]
+            cq = CATEGORY_QUERIES.get(c, [])
+            if video_language() == "english":
+                cq = [q for q in cq if not q.endswith((" urdu", " hindi"))]
+            queries += cq[:2]
         queries = list(dict.fromkeys(q for q in queries if q))[:8]
         regions = (markets or [None])[:2]
         ids = []
@@ -135,7 +150,7 @@ def run(run_id, log=print):
                                                "views_per_day", "engagement_rate", "description")} for v in
                        sorted(videos, key=lambda x: x.get("views_per_day") or 0, reverse=True)[:80]]
             import json
-            res = claude.structured(STRATEGIST_SYSTEM,
+            res = claude.structured(STRATEGIST_SYSTEM.format(audience=_audience()),
                                     f"Return the 20 strongest opportunities.\nVIDEOS JSON:\n{json.dumps(compact, ensure_ascii=False)}",
                                     OpportunityList, purpose="strategist")
             valid = {v["url"] for v in videos}

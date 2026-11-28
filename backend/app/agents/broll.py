@@ -33,7 +33,7 @@ LEXICON = [
     (("product", "products", "hunting", "research"), ["product research laptop", "products on shelf"]),
 ]
 
-SYSTEM = """You are the B-roll Intelligence Agent for short e-commerce education videos (Roman Urdu speech).
+SYSTEM = """You are the B-roll Intelligence Agent for short e-commerce education videos (spoken in Roman Urdu or English).
 For each numbered sentence, give 2 concrete English stock-footage queries that literally depict what is said
 (prefer real-world footage: warehouses, markets in China, factories, packaging, laptops with stores, shipping).
 Set prefer_graphic=true only when the sentence is abstract (an opinion/claim) and a typographic card fits better;

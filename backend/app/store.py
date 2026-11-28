@@ -56,6 +56,12 @@ def get_setting(key):
         return val
 
 
+def video_language():
+    """'english' or 'roman_urdu' (Settings > Video language). The old 'auto' value meant English-only videos."""
+    lang = get_setting("preferences").get("language", "roman_urdu")
+    return "english" if lang in ("english", "auto") else "roman_urdu"
+
+
 def set_setting(key, value):
     with SessionLocal() as s:
         row = s.get(Setting, key)

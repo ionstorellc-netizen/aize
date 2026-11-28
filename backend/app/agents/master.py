@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..config import PROJECTS_DIR, REFERENCES_DIR, WORKER_THREADS
 from ..db import SessionLocal, Project, Stage, Job, Script, Idea, ResearchRun, Asset, now
-from ..store import get_setting
+from ..store import get_setting, video_language
 from ..providers import claude, heygen, youtube
 from ..engine import transcribe as T, edl as E, render as R
 from ..util import StageError, write_json, has_non_roman
@@ -205,8 +205,10 @@ def st_avatar(ctx):
     norm = ctx.dir / "avatar.mp4"
     ctx.log("Normalising avatar video to 1080x1920 / 30 fps")
     R.normalize_source(raw, norm)
-    ctx.log("Transcribing (word timestamps, Roman script)")
-    tr = T.transcribe(norm, ctx.dir, roman=prefs.get("language") == "roman_urdu", prompt=prefs.get("whisper_prompt"))
+    lang = video_language()
+    ctx.log(f"Transcribing (word timestamps, {'English' if lang == 'english' else 'Roman script'})")
+    tr = T.transcribe(norm, ctx.dir, roman=lang == "roman_urdu", prompt=prefs.get("whisper_prompt"),
+                      language="en" if lang == "english" else None)
     write_json(ctx.dir / "transcript.json", tr)
     return f"Avatar video ready ({tr['duration']:.1f}s, {len(tr['words'])} words transcribed)", {
         "avatar_path": str(norm), "transcript_path": str(ctx.dir / "transcript.json"), "words": len(tr["words"])}
@@ -264,14 +266,19 @@ def st_subtitles(ctx):
     edl = ctx.data()["edl"]
     subs = edl["subtitles"]
     polished = False
+    english = video_language() == "english"
+    lang_name = "English" if english else "Roman Urdu"
     if claude.configured() and subs:
         sc = approved_script(ctx)
         ref = sc[1].get("spoken_full", "") if sc else ""
         payload = [{"id": i, "words": [w["w"] for w in ph["words"]]} for i, ph in enumerate(subs)]
+        rules = ("Fix spelling, capitalisation and obvious mis-hearings in English, keep punctuation light."
+                 if english else
+                 "Fix spelling to natural Roman Urdu (e.g. 'zaroori', 'chahte hain', 'sabse'), keep English e-commerce "
+                 "terms in English, keep punctuation light.")
         res = claude.structured(
-            "You correct Roman Urdu subtitles produced by speech recognition. Return every phrase with the SAME number "
-            "of words in the same order. Fix spelling to natural Roman Urdu (e.g. 'zaroori', 'chahte hain', 'sabse'), "
-            "keep English e-commerce terms in English, keep punctuation light. Latin script only. If a script is given, "
+            f"You correct {lang_name} subtitles produced by speech recognition. Return every phrase with the SAME number "
+            f"of words in the same order. {rules} Latin script only. If a script is given, "
             "use it as the spelling reference but never add or drop words.",
             json.dumps({"script_reference": ref, "phrases": payload}, ensure_ascii=False), SubtitleFix,
             project_id=ctx.pid, purpose="subtitle_polish", effort="low")
@@ -292,7 +299,7 @@ def st_subtitles(ctx):
     write_json(ctx.dir / "edl.json", edl)
     if bad:
         raise StageError(f"Subtitles contain non-Roman script: {bad[:6]}. Fix them in the Video Editor.")
-    return f"{len(subs)} Roman Urdu captions{' (Claude-polished)' if polished else ''}", {"captions": len(subs), "polished": polished}
+    return f"{len(subs)} {lang_name} captions{' (Claude-polished)' if polished else ''}", {"captions": len(subs), "polished": polished}
 
 
 def _music_path(prefs):

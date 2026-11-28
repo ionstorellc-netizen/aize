@@ -58,7 +58,7 @@ class Scene(BaseModel):
     start_s: float
     end_s: float
     purpose: Literal["hook", "problem", "value", "payoff", "cta"]
-    spoken: str = Field(description="Roman Urdu spoken line (Latin script only), English e-commerce terms kept in English")
+    spoken: str = Field(description="Spoken line in the requested language, Latin script only (for Roman Urdu keep English e-commerce terms in English)")
     broll_queries: list[str] = Field(description="2-3 concrete English stock-footage search queries matching this line")
     visual_direction: str
     sfx: str

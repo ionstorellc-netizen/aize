@@ -32,7 +32,7 @@ def _load_wav(path: Path, workdir: Path):
     return a
 
 
-def transcribe(path: Path, workdir: Path, roman=True, prompt=None):
+def transcribe(path: Path, workdir: Path, roman=True, prompt=None, language=None):
     """Returns {"language", "words": [{"w","s","e","p"}], "segments": [{"s","e","text"}]}.
 
     roman=True: decode with an English language token plus a Roman-Urdu prompt. For Urdu/Hindi speech
@@ -44,6 +44,8 @@ def transcribe(path: Path, workdir: Path, roman=True, prompt=None):
     kw = dict(word_timestamps=True, vad_filter=False, beam_size=5, condition_on_previous_text=True)
     if roman:
         kw.update(language="en", initial_prompt=prompt)
+    elif language:
+        kw.update(language=language)
     segs, info = m.transcribe(audio, **kw)
     words, segments = [], []
     for s in segs:

@@ -56,14 +56,14 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
     res = resolved(edl)
     subs = res["subtitles"]
     non_roman = [w["w"] for ph in subs for w in ph["words"] if has_non_roman(w["w"])]
-    checks.append(_check("Roman Urdu script", "pass" if not non_roman else "fail",
+    checks.append(_check("Latin script", "pass" if not non_roman else "fail",
                          "all subtitle text is Latin script" if not non_roman else f"non-Roman words: {non_roman[:8]}", critical=True))
     bad_t = [ph for ph in subs if ph["t1"] - ph["t0"] < 0.2 or ph["t1"] > dur + 0.05]
     overl = sum(1 for x, y in zip(subs, subs[1:]) if y["t0"] < x["t1"] - 0.01)
     checks.append(_check("Subtitle timing", "pass" if not bad_t and not overl else "warn",
                          f"{len(subs)} captions, {len(bad_t)} too short/out of range, {overl} overlaps"))
     low_conf = edl.get("_low_confidence_words", [])
-    checks.append(_check("Roman Urdu spelling", "warn" if low_conf else "pass",
+    checks.append(_check("Subtitle spelling", "warn" if low_conf else "pass",
                          f"{len(low_conf)} low-confidence words to review: {low_conf[:10]}" if low_conf else
                          "recogniser confidence OK" + (" (Claude-polished)" if edl.get("_subtitles_polished") else "")))
     # b-roll

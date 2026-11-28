@@ -25,6 +25,7 @@ DEFAULT_PREFERENCES = {
               "avoid_repeat": True},
     "audio": {"music": "generated_pad", "music_asset_id": None},
     "require_final_approval": True,
+    "heygen_engine": "avatar_iii",  # avatar_iii (cheaper) | avatar_iv (more lifelike)
     "whisper_prompt": "Toh dosto, aaj hum baat karenge Amazon FBA, private label, product hunting aur China sourcing ke baare mein. Agar aap business start karna chahte hain to yeh video zaroor dekhein.",
 }
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from ..store import get_secret, log_event
+from ..store import get_secret, get_setting, log_event
 from ..util import StageError
 
 BASE = "https://api.heygen.com"
@@ -69,6 +69,8 @@ def generate(text, project_id=None, width=1080, height=1920, speed=1.0):
         "aspect_ratio": "9:16" if height > width else "16:9",
         "resolution": "1080p" if min(width, height) >= 1080 else "720p",
     }
+    engine = get_setting("preferences").get("heygen_engine") or "avatar_iii"
+    payload["engine"] = {"type": engine}
     if speed and speed != 1.0:
         payload["voice_settings"] = {"speed": speed}
     r = httpx.post(f"{BASE}/v3/videos", headers=_h(), json=payload, timeout=60)
@@ -135,6 +137,10 @@ def _look_note(aid):
         look = _body(r).get("data") or {}
         st = look.get("status")
         note = f"Avatar found: {look.get('name')} ({look.get('avatar_type')})."
+        engine = get_setting("preferences").get("heygen_engine") or "avatar_iii"
+        engines = look.get("supported_api_engines") or []
+        if engines and engine not in engines:
+            note += f" Warning: this look does not support {engine}; pick one of {', '.join(engines)} in Settings."
         if st and st != "completed":
             note += f" Warning: this look is still {st}."
         return note

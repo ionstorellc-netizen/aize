@@ -47,7 +47,8 @@ export default function Settings() {
         </div>
         <div className="field"><label>HeyGen avatar engine</label><select value={p.heygen_engine || 'avatar_iii'} onChange={e => u('heygen_engine', e.target.value)}>
           <option value="avatar_iii">Avatar III (cheaper, good for talking-head reels)</option>
-          <option value="avatar_iv">Avatar IV (more lifelike motion, costs much more per minute)</option></select></div>
+          <option value="avatar_iv">Avatar IV (more lifelike motion, costs much more per minute)</option>
+          <option value="heygen-avatar-6">Avatar 6 (newest, what HeyGen's web app uses)</option></select></div>
         <div className="field"><label>Default background music</label><select value={p.audio?.music_asset_id || ''} onChange={e => u('audio', { ...p.audio, music_asset_id: e.target.value ? +e.target.value : null })}>
           <option value="">Generated ambient pad</option>{(music.data || []).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></div>
         <div className="small dim">B-roll source order: your library → free stock (Pexels, else Pixabay) → typographic graphics. Voice, music and SFX levels are in Editing Templates → Audio.</div>

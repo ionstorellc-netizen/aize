@@ -429,14 +429,14 @@ def st_audio_render(ctx):
     edl = ctx.data()["edl"]
     out = ctx.dir / "master.mp4"
     own = ctx.project().avatar_mode == "own_recording"
-    edl.setdefault("audio", {})["original"] = own  # your own video keeps its sound exactly as recorded
+    edl.setdefault("audio", {})["original"] = own  # your own video: voice untouched, music/effects added underneath
     ctx.update(edl=edl)
-    R.render(edl, style, ctx.dir, out, preview=False, music_path=None if own else _music_path(prefs), log=ctx.log,
+    R.render(edl, style, ctx.dir, out, preview=False, music_path=_music_path(prefs), log=ctx.log,
              crf=prefs["export"].get("crf", 18), preset=prefs["export"].get("preset", "medium"))
     from ..util import loudness
     ld = loudness(out)
     if own:
-        return "Video rendered with your original sound (no music, effects or volume changes)", {
+        return "Video rendered: your voice as recorded, with music and sound effects underneath", {
             "master": str(out), "srt": str(out.with_suffix(".srt")), "loudness": ld}
     return f"Master rendered: {ld['integrated_lufs']} LUFS, peak {ld['true_peak_db']} dBTP", {
         "master": str(out), "srt": str(out.with_suffix(".srt")), "loudness": ld}

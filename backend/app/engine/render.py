@@ -182,10 +182,18 @@ def _loudnorm_params(path, I, TP):
             f"measured_LRA={d['input_lra']}:measured_thresh={d['input_thresh']}:offset={d['target_offset']}:linear=true")
 
 
-def _mix_audio(fc, inputs, n, base, au, res, cta, total, music_path, sfx_paths):
-    """Voice loudness, music with ducking, sound effects and the limiter (AI-avatar and styled videos)."""
-    ln = _loudnorm_params(base, au.get("voice_lufs", -15), au.get("voice_tp", -3))
-    fc.append(f"[0:a]{ln},aresample=48000,asplit=2[voice][key]")
+def _mix_audio(fc, inputs, n, base, au, res, cta, total, music_path, sfx_paths, voice_in="[0:a]", keep_voice=False):
+    """Voice, music with ducking, sound effects and the limiter. keep_voice: the voice is left exactly as recorded
+    (no loudness change, no fade) and the music/effects are set relative to its real level instead."""
+    if keep_voice:
+        from ..util import loudness
+        li = loudness(base).get("integrated_lufs")
+        off = max(-25.0, min(10.0, (li - au.get("voice_lufs", -15)))) if isinstance(li, (int, float)) else 0.0
+        au = dict(au, music_db=au.get("music_db", -27) + off, sfx_db=au.get("sfx_db", -22) + off)
+        fc.append(f"{voice_in}aresample=48000,asplit=2[voice][key]")
+    else:
+        ln = _loudnorm_params(base, au.get("voice_lufs", -15), au.get("voice_tp", -3))
+        fc.append(f"{voice_in}{ln},aresample=48000,asplit=2[voice][key]")
     mix = ["[voice]"]
     if au.get("music") == "library":
         mpath = au.get("music_path")
@@ -223,7 +231,8 @@ def _mix_audio(fc, inputs, n, base, au, res, cta, total, music_path, sfx_paths):
             mix.append(f"[{l}]")
         n += 1
     fc.append(f"{''.join(mix)}amix=inputs={len(mix)}:normalize=0:dropout_transition=0,"
-              f"alimiter=limit=0.89:level=false,afade=t=out:st={max(0, total - 1.0):.3f}:d=1.0,"
+              "alimiter=limit=0.89:level=false,"  # only touches peaks that would clip
+              + ("" if keep_voice else f"afade=t=out:st={max(0, total - 1.0):.3f}:d=1.0,") +
               f"atrim=duration={total:.3f}[aout]")
 
 
@@ -414,15 +423,20 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
 
     # ---- C: audio mix
     au = edl["audio"]
-    if au.get("original"):  # own recording: the sound stays exactly as recorded (no loudness change, music or effects)
+    if au.get("original"):  # own recording: your voice stays exactly as recorded; music and effects go underneath
+        voice_in = "[0:a]"
         if len(edl["segments"]) and all(abs(a["src_out"] - b["src_in"]) < 1e-3 for a, b in zip(edl["segments"], edl["segments"][1:])) \
                 and edl["segments"][0]["src_in"] == 0:  # one continuous take: use the recording's own audio track
             inputs += ["-i", str(src)]
-            fc.append(f"[{n}:a]atrim=duration={total:.3f},asetpts=PTS-STARTPTS,aresample=48000[aout]")
+            fc.append(f"[{n}:a]atrim=duration={total:.3f},asetpts=PTS-STARTPTS[vsrc]")
+            voice_in = "[vsrc]"
             n += 1
+        if au.get("music") == "none" and not au.get("sfx_on", True):
+            fc.append(f"{voice_in}aresample=48000,atrim=duration={total:.3f}[aout]")
+            log("Keeping your original sound (no music, effects or volume changes)")
         else:
-            fc.append(f"[0:a]aresample=48000,atrim=duration={total:.3f}[aout]")
-        log("Keeping your original sound (no music, effects or volume changes)")
+            _mix_audio(fc, inputs, n, base, au, res, cta, total, music_path, sfx_paths, voice_in=voice_in, keep_voice=True)
+            log("Your voice is kept as recorded; music and sound effects added underneath like the reference")
     else:
         _mix_audio(fc, inputs, n, base, au, res, cta, total, music_path, sfx_paths)
 

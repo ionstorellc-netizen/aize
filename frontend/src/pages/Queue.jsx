@@ -3,7 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom'
 import { toast } from '../lib.jsx'
 import { api, act, useApi, Badge, Stages, ago, StyleCard, Modal } from '../lib.jsx'
 
-const OWN_LABELS = { avatar_generation: 'Your recording', audio_mixing: 'Final render (your original sound)' }
+const OWN_LABELS = { avatar_generation: 'Your recording', audio_mixing: 'Final render (your voice + music)' }
 
 export default function Queue() {
   const { pid } = useParams()

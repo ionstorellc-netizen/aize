@@ -4,7 +4,10 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 from ..config import FONTS_DIR
-from ..util import hex_to_rgb
+from ..util import hex_to_rgb, has_cjk
+from . import cjk
+
+_CJK = [False]  # set while drawing a title that contains Chinese, so every font used has Chinese glyphs
 
 FONT_FILES = {
     "Playfair Display SemiBold": "PlayfairDisplay-SemiBold.ttf",
@@ -32,7 +35,36 @@ def _fonts(style):
 
 
 def font(name, size):
+    if _CJK[0]:
+        f = cjk.font(size)
+        if f:
+            return f
     return ImageFont.truetype(str(FONTS_DIR / FONT_FILES.get(name, "Inter-Black.ttf")), size)
+
+
+def _tokens(text):
+    """Wrap units: words, or single characters for Chinese (which has no spaces)."""
+    out = []
+    for w in (text or "").split():
+        out += list(w) if has_cjk(w) else [w]
+    return out
+
+
+def _cat(cur, w):
+    if not cur:
+        return w
+    return cur + w if (has_cjk(cur[-1]) or has_cjk(w[:1])) else cur + " " + w
+
+
+def _chinese_aware(fn):
+    def wrap(text, sub, *a, **k):
+        _CJK[0] = has_cjk(text) or has_cjk(sub or "")
+        try:
+            return fn(text, sub, *a, **k)
+        finally:
+            _CJK[0] = False
+    wrap.__name__, wrap.__doc__ = fn.__name__, fn.__doc__
+    return wrap
 
 
 def _rgba(h, a=255):
@@ -58,19 +90,20 @@ def _shadow(img, radius=14, opacity=110):
     return out
 
 
+@_chinese_aware
 def hook_title(text, sub, style, out: Path, W=1080):
     """Giant editorial serif headline (+ optional gold italic line), transparent PNG."""
     pal, tc = style["palette"], style["titles"]
     img = Image.new("RGBA", (W, 760), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     hook_f, _, second_f = _fonts(style)
-    words = (text.upper() if tc.get("uppercase", True) else text).split()
+    words = _tokens(text.upper() if tc.get("uppercase", True) else text)
     size = tc["hook_font_size"]
     while True:  # shrink until the whole headline fits in 3 lines
         probe = font(hook_f, size)
         lines, cur = [], ""
         for w in words:
-            t = (cur + " " + w).strip()
+            t = _cat(cur, w)
             if d.textlength(t, font=probe) > W - 110 and cur:
                 lines.append(cur)
                 cur = w
@@ -99,6 +132,7 @@ def hook_title(text, sub, style, out: Path, W=1080):
     return out
 
 
+@_chinese_aware
 def keyword_bar(text, sub, style, out: Path, W=1080):
     """BIG SANS word on forest-green bar, optional serif italic line under it (reference 'BIGGER / captions.')."""
     pal, tc = style["palette"], style["titles"]
@@ -130,6 +164,7 @@ def keyword_bar(text, sub, style, out: Path, W=1080):
     return out
 
 
+@_chinese_aware
 def cta_card(text, sub, style, out: Path, W=1080):
     """White rounded box at top with bold dark text + comment-style bubble (reference CTA)."""
     pal = style["palette"]
@@ -137,8 +172,8 @@ def cta_card(text, sub, style, out: Path, W=1080):
     d = ImageDraw.Draw(img)
     f = font("Inter ExtraBold", 54)
     lines, cur = [], ""
-    for w in text.split():
-        t = (cur + " " + w).strip()
+    for w in _tokens(text):
+        t = _cat(cur, w)
         if d.textlength(t, font=f) > W - 260 and cur:
             lines.append(cur)
             cur = w
@@ -190,6 +225,7 @@ def card_frame(w, h, radius, border, color, out: Path):
     return out, pad
 
 
+@_chinese_aware
 def graphic_card(headline, label, style, out: Path, w=1080, h=1920, kind="full"):
     """Typographic graphic used when no matching footage exists. Clearly a graphic, never a fake screenshot."""
     pal = style["palette"]
@@ -202,12 +238,12 @@ def graphic_card(headline, label, style, out: Path, w=1080, h=1920, kind="full")
         d.line((0, y, w, y), fill=_rgba(pal["cream"], 10))
     lab = font("Inter Medium", int(w * 0.035))
     d.text((w * 0.08, h * 0.12), (label or "").upper(), font=lab, fill=_rgba(pal["gold"]))
-    words = headline.split()
+    words = _tokens(headline)
     lines, cur = [], ""
     big = int(w * 0.13)
     f = font("Instrument Serif", big)
     for word in words:
-        t = (cur + " " + word).strip()
+        t = _cat(cur, word)
         if d.textlength(t, font=f) > w * 0.84 and cur:
             lines.append(cur)
             cur = word

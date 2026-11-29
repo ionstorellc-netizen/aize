@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 
 from ..config import FONTS_DIR, FFMPEG
-from ..util import ffmpeg, run, probe, ass_color, StageError
+from ..util import ffmpeg, run, probe, ass_color, StageError, has_cjk, join_words
 from . import graphics, sfx
 from .face import detect as detect_face, crop_y, head_top
 from .edl import resolved
@@ -99,12 +99,27 @@ def caption_bottom(style, face, zooms, H=1920):
     return min(bottom, SAFE_BOTTOM)
 
 
+def _join_tagged(parts, ws):
+    """Join coloured caption words: no spaces between Chinese words."""
+    out = ""
+    for j, p in enumerate(parts):
+        if j and not (has_cjk(ws[j - 1]["w"][-1:]) or has_cjk(ws[j]["w"][:1])):
+            out += " "
+        out += p
+    return out
+
+
 def write_ass(res, style, path, W=1080, H=1920, bottom=None):
     sub, pal = style["subtitles"], style["palette"]
     margin_v = int(H * (1 - (bottom if bottom is not None else sub["position_y_ratio"])))
     font_name = style.get("fonts", {}).get("subtitle") or "Playfair Display"
     if font_name in ("Playfair Display", "Playfair Display SemiBold"):
         font_name = "Playfair Display"
+    if any(has_cjk(w["w"]) for ph in res["subtitles"] for w in ph["words"]):
+        from . import cjk
+        f = cjk.find()
+        if f:
+            font_name = f[2]  # Chinese subtitles need a font with Chinese characters
     outline = int(sub.get("outline_px", 0) or 0)
     boxed = sub.get("box", True)
     border_style, border_w = (3, 14) if boxed else (1, outline)
@@ -142,7 +157,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     txt = txt.upper()
                 parts.append(f"{{\\c{col}}}{txt}")
             anim = "{\\fscx92\\fscy92\\t(0,90,\\fscx100\\fscy100)}" if k == 0 else ""
-            lines.append(f"Dialogue: 0,{_ts(t0)},{_ts(t1)},Cap,,0,0,0,,{anim}{' '.join(parts)}")
+            lines.append(f"Dialogue: 0,{_ts(t0)},{_ts(t1)},Cap,,0,0,0,,{anim}{_join_tagged(parts, ws)}")
     Path(path).write_text(head + "\n".join(lines) + "\n", encoding="utf-8")
     return path
 
@@ -153,7 +168,7 @@ def write_srt(res, path):
         ms = int(round(t * 1000))
         return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
     for i, ph in enumerate(res["subtitles"], 1):
-        out.append(f"{i}\n{ts(ph['t0'])} --> {ts(ph['t1'])}\n{' '.join(w['w'] for w in ph['words'])}\n")
+        out.append(f"{i}\n{ts(ph['t0'])} --> {ts(ph['t1'])}\n{join_words([w['w'] for w in ph['words']])}\n")
     Path(path).write_text("\n".join(out), encoding="utf-8")
     return path
 

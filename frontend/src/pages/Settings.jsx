@@ -36,7 +36,7 @@ export default function Settings() {
         <label>Target marketplaces</label><div className="row">{MARKETS.map(([k, l]) => <button key={k} className={'chip ' + (p.markets.includes(k) ? 'on' : '')} onClick={() => toggle('markets', k)}>{l}</button>)}</div>
       </div>
       <div className="card"><h2>Video language</h2>
-        <div className="field"><label>Video language (script, voice and subtitles)</label><select value={p.language === 'auto' ? 'english' : p.language} onChange={e => u('language', e.target.value)}><option value="roman_urdu">Roman Urdu (for Urdu/Hindi-speaking viewers)</option><option value="english">English (for English-speaking viewers)</option></select></div>
+        <div className="field"><label>Video language (script, voice and subtitles)</label><select value={p.language === 'auto' ? 'english' : p.language} onChange={e => u('language', e.target.value)}><option value="roman_urdu">Roman Urdu (for Urdu/Hindi-speaking viewers)</option><option value="english">English (for English-speaking viewers)</option><option value="mandarin">Mandarin Chinese 中文 (for Douyin, WeChat Channels and Chinese-speaking viewers)</option></select></div>
         <div className="field"><label>Spelling prompt for speech recognition (Roman Urdu examples of your vocabulary)</label><textarea rows={4} value={p.whisper_prompt} onChange={e => u('whisper_prompt', e.target.value)} /></div>
         <div className="small dim">Fonts, colours and placement are in Editing Templates → Subtitles.</div>
       </div>

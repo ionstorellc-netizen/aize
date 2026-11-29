@@ -69,7 +69,7 @@ class ScriptOut(BaseModel):
     hook_variations: list[str]
     scenes: list[Scene]
     cta: str
-    cta_keyword: str = Field(description="One word viewers comment, e.g. FBA")
+    cta_keyword: str = Field(description="One short word shown as a badge on the end card, e.g. FBA")
     hook_title: str = Field(description="2-4 word on-screen hook headline")
     hook_subtitle: str = Field(description="3-5 word italic second line")
     keywords: list[str] = Field(description="4-6 key terms to show as on-screen callouts, exactly as spoken")
@@ -118,7 +118,7 @@ class ClipDescription(BaseModel):
 
 class ComplianceIssue(BaseModel):
     severity: Literal["block", "warn", "info"]
-    platforms: list[Literal["TikTok", "Instagram", "Facebook", "YouTube"]]
+    platforms: list[Literal["TikTok", "Instagram", "Facebook", "YouTube", "Douyin", "WeChat Channels"]]
     category: str = Field(description="e.g. misleading claims, financial claims, copyright/trademark, watermark, engagement bait, dangerous, adult, hate, privacy, AI disclosure")
     where: str = Field(description="the quoted words, or 'frame at Xs'")
     why: str
@@ -127,4 +127,17 @@ class ComplianceIssue(BaseModel):
 
 class ComplianceReview(BaseModel):
     issues: list[ComplianceIssue]
+    summary: str
+
+
+class ScriptIssue(BaseModel):
+    severity: Literal["block", "warn"]
+    platforms: list[Literal["TikTok", "Instagram", "Facebook", "YouTube", "Douyin", "WeChat Channels"]]
+    quote: str = Field(description="the exact words from the script")
+    problem: str
+    fix: str = Field(description="a rewritten line in the script's language")
+
+
+class ScriptReview(BaseModel):
+    issues: list[ScriptIssue]
     summary: str

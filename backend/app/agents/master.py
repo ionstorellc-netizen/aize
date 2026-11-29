@@ -14,7 +14,7 @@ from ..store import get_setting, video_language
 from .. import styles as S
 from ..providers import claude, heygen, youtube
 from ..engine import transcribe as T, edl as E, render as R
-from ..util import StageError, write_json, has_non_roman
+from ..util import StageError, write_json, has_non_roman, has_cjk, join_words
 from . import research, content, broll, qc, compliance
 from .schemas import CutChoice, SubtitleFix
 
@@ -140,7 +140,7 @@ def st_competitors(ctx):
         raise Skip("No research data for this project.")
     with SessionLocal() as s:
         rr = s.get(ResearchRun, rid)
-        comps = (rr.result or {}).get("competitors", [])[:10]
+        comps = (rr.result or {}).get("competitors", [])[:20]
     return f"{len(comps)} competitor accounts analysed (verified YouTube metrics)", {
         "competitors": [{k: c.get(k) for k in ("name", "url", "followers", "found_views", "top_videos")} for c in comps]}
 
@@ -219,9 +219,12 @@ def st_avatar(ctx):
     ctx.log("Preparing the video (1080x1920, 30 fps)")
     R.normalize_source(raw, norm)
     lang = video_language()
-    ctx.log(f"Transcribing (word timestamps, {'English' if lang == 'english' else 'Roman script'})")
-    tr = T.transcribe(norm, ctx.dir, roman=lang == "roman_urdu", prompt=prefs.get("whisper_prompt"),
-                      language="en" if lang == "english" else None)
+    ctx.log(f"Transcribing (word timestamps, {SPOKEN_NAMES.get(lang, lang)})")
+    if lang == "mandarin":
+        tr = T.transcribe(norm, ctx.dir, roman=False, language="zh", prompt="以下是普通话的句子，使用简体中文。")
+    else:
+        tr = T.transcribe(norm, ctx.dir, roman=lang == "roman_urdu", prompt=prefs.get("whisper_prompt"),
+                          language="en" if lang == "english" else None)
     write_json(ctx.dir / "transcript.json", tr)
     what = "Avatar video ready" if p.avatar_mode == "heygen" else "Your recording is ready (no avatar used)"
     return f"{what} ({tr['duration']:.1f}s, {len(tr['words'])} words transcribed)", {
@@ -321,26 +324,29 @@ def st_edit(ctx):
             f"{len(edl['titles'])} titles"), {"duration": E.timeline_duration(edl), "dropped": edl["dropped_sentences"]}
 
 
-SUB_LANGS = ("english", "roman_urdu", "none")
-SUB_NAMES = {"english": "English", "roman_urdu": "Roman Urdu"}
+SUB_LANGS = ("english", "roman_urdu", "mandarin", "none")
+SUB_NAMES = {"english": "English", "roman_urdu": "Roman Urdu", "mandarin": "Chinese"}
+SPOKEN_NAMES = {"english": "English", "roman_urdu": "Roman script", "mandarin": "Mandarin, Simplified Chinese"}
 
 
 def _translate_subs(ctx, subs, target):
     """Translate caption phrases to the chosen language, keeping each phrase on the same spoken words' timing."""
-    payload = [{"id": i, "text": " ".join(w["w"] for w in ph["words"])} for i, ph in enumerate(subs)]
-    rule = ("natural, simple English" if target == "english" else
-            "natural Roman Urdu (Urdu written in Latin letters, e.g. 'zaroori', 'chahte hain'); keep English "
-            "e-commerce terms such as FBA, FNSKU, Seller Central in English")
+    payload = [{"id": i, "text": join_words([w["w"] for w in ph["words"]])} for i, ph in enumerate(subs)]
+    rule = {"english": "natural, simple English",
+            "mandarin": "natural, simple Simplified Chinese (简体中文 characters, no pinyin); keep brand names like Amazon, "
+                        "FBA, 1688 as they are. Split each phrase's words list into short chunks of 1-4 characters",
+            }.get(target, "natural Roman Urdu (Urdu written in Latin letters, e.g. 'zaroori', 'chahte hain'); keep English "
+                          "e-commerce terms such as FBA, FNSKU, Seller Central in English")
     res = claude.structured(
-        f"Translate each spoken caption phrase into {rule}. Keep it short and faithful to what was said, Latin script "
-        "only, light punctuation. Return every phrase id with its translated words as a list.",
+        f"Translate each spoken caption phrase into {rule}. Keep it short and faithful to what was said, "
+        f"{'Chinese characters' if target == 'mandarin' else 'Latin script only'}, light punctuation. Return every phrase id with its translated words as a list.",
         json.dumps({"phrases": payload}, ensure_ascii=False), SubtitleFix,
         project_id=ctx.pid, purpose="subtitle_translate", effort="low")
     tr = {f.id: [x for x in f.words if x.strip()] for f in res.phrases}
     done = 0
     for i, ph in enumerate(subs):
         new, old = tr.get(i), ph["words"]
-        if not new or any(has_non_roman(x) for x in new):
+        if not new or any(has_non_roman(x) for x in new) or (target != "mandarin" and any(has_cjk(x) for x in new)):
             continue
         out, n, k = [], len(old), len(new)
         for j, wtxt in enumerate(new):  # spread the new words over the original words' time slots
@@ -371,7 +377,7 @@ def st_subtitles(ctx):
     polished = False
     english = lang == "english"
     lang_name = SUB_NAMES[lang]
-    spoken = "english" if video_language() == "english" else "roman_urdu"
+    spoken = video_language()
     translated = False
     if lang != spoken and subs:
         if not claude.configured():
@@ -385,11 +391,14 @@ def st_subtitles(ctx):
         payload = [{"id": i, "words": [w["w"] for w in ph["words"]]} for i, ph in enumerate(subs)]
         rules = ("Fix spelling, capitalisation and obvious mis-hearings in English, keep punctuation light."
                  if english else
+                 "Fix mis-heard characters to correct Simplified Chinese (简体中文), convert any Traditional characters to "
+                 "Simplified, keep punctuation light. Keep each item as the same short chunk."
+                 if lang == "mandarin" else
                  "Fix spelling to natural Roman Urdu (e.g. 'zaroori', 'chahte hain', 'sabse'), keep English e-commerce "
                  "terms in English, keep punctuation light.")
         res = claude.structured(
             f"You correct {lang_name} subtitles produced by speech recognition. Return every phrase with the SAME number "
-            f"of words in the same order. {rules} Latin script only. If a script is given, "
+            f"of words in the same order. {rules} {'Chinese characters' if lang == 'mandarin' else 'Latin script only'}. If a script is given, "
             "use it as the spelling reference but never add or drop words.",
             json.dumps({"script_reference": ref, "phrases": payload}, ensure_ascii=False), SubtitleFix,
             project_id=ctx.pid, purpose="subtitle_polish", effort="low")
@@ -397,7 +406,8 @@ def st_subtitles(ctx):
         changed = 0
         for i, ph in enumerate(subs):
             nw = fixes.get(i)
-            if nw and len(nw) == len(ph["words"]) and not any(has_non_roman(x) for x in nw):
+            if nw and len(nw) == len(ph["words"]) and not any(has_non_roman(x) for x in nw) \
+                    and (lang == "mandarin" or not any(has_cjk(x) for x in nw)):
                 for w, x in zip(ph["words"], nw):
                     if w["w"] != x:
                         changed += 1

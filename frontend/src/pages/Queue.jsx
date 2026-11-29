@@ -79,7 +79,7 @@ export default function Queue() {
           <h2>Which subtitles should this video have?</h2>
           <p className="small muted" style={{ marginBottom: 12 }}>If you pick a language different from the one you speak, the studio translates your words for the subtitles.</p>
           <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
-            {[['english', 'English'], ['roman_urdu', 'Roman Urdu'], ['none', 'No subtitles']].map(([k, l]) =>
+            {[['english', 'English'], ['roman_urdu', 'Roman Urdu'], ['mandarin', 'Chinese 中文'], ['none', 'No subtitles']].map(([k, l]) =>
               <button key={k} className={'btn' + (k === 'none' ? '' : ' primary')} onClick={() => chooseSubs(k)}>{l}</button>)}
           </div></div>}
         <div className="card" style={{ padding: 0 }}>

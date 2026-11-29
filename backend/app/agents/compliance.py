@@ -1,7 +1,7 @@
 """Platform compliance gate (runs after QC, before export).
 
 Checks every element of the finished video against copyright/licensing and the community guidelines of
-TikTok, Instagram, Facebook and YouTube:
+TikTok, Instagram, Facebook, YouTube, Douyin and WeChat Channels:
   * licence of every B-roll clip, image, music track and sound effect (from the edit decision list)
   * spoken words, captions, titles and CTA reviewed by Claude for policy risks (misleading or guaranteed income
     claims, scams, engagement bait, hate/harassment, dangerous acts, adult content, privacy, trademarks)
@@ -17,12 +17,60 @@ from ..db import SessionLocal, Asset
 from ..providers import claude
 from ..engine.edl import resolved
 from ..util import ffmpeg, StageError
-from .schemas import ComplianceReview
+from .schemas import ComplianceReview, ScriptReview
 
-PLATFORMS = ["TikTok", "Instagram", "Facebook", "YouTube"]
+PLATFORMS = ["TikTok", "Instagram", "Facebook", "YouTube", "Douyin", "WeChat Channels"]
+
+CHINA_RULES = """Douyin (抖音) and WeChat Channels (视频号) rules to apply strictly (they are stricter than TikTok):
+- no political or sensitive content: government, leaders, borders and maps, Taiwan/Tibet/Xinjiang/Hong Kong politics,
+  protests, historical controversies, religion promotion; nothing that 'smears' China, its people or any country;
+- no VPN / 'over the wall' (翻墙) or bypassing internet controls; no foreign apps blocked in China presented as needed;
+- Advertising Law: no absolute words (最, 第一, 唯一, 国家级, 顶级, best, No.1, cheapest), no guaranteed results,
+  income, health or medical claims; prices and claims must be accurate;
+- no diverting traffic: no WeChat IDs, phone numbers, QR codes, WhatsApp, 'DM me on another app', or naming other
+  platforms (YouTube, TikTok, Instagram) as where to go; 'link in bio' to outside sites is risky;
+- no inducing interaction (诱导互动): 'comment X to get Y', 'like and I will send', fake giveaways;
+- no undisclosed ads or affiliate selling; supplier/brand promotion must be clearly educational or labelled;
+- AI-generated presenters or voices must be labelled (China's AI-content labelling rules, Sept 2025);
+- food and travel: no wildlife, dangerous or unhygienic food encouragement, no illegal travel/visa/work advice;
+- privacy: no filming people's faces or shop details in a negative way without consent; no minors in risky scenes;
+- respectful tone: no vulgar language, no mocking regional accents, dialects or foods."""
+
+SCRIPT_SYSTEM = """You review a short-video SCRIPT before it is approved. It will be posted on Douyin, WeChat Channels,
+TikTok, Instagram Reels, Facebook Reels and YouTube Shorts. Check every line against those platforms' community
+guidelines and advertising rules. Report only real risks with the exact quote, the problem, the platforms it affects
+and a rewritten line in the script's own language.
+severity: block = likely removal, limited account, strike or ban on any listed platform; warn = may reduce reach.
+""" + CHINA_RULES + """
+Educational mentions of Amazon, Shopify, Alibaba, 1688 or Taobao are fine. If nothing is wrong return no issues."""
+
+
+def check_script(script, project_id=None, log=print):
+    """Guideline check of a script (all six platforms, Douyin + WeChat Channels rules included).
+    Returns {passed, blocking, issues, platforms, checked, summary}."""
+    if not claude.configured():
+        return {"passed": False, "checked": False, "blocking": ["Claude is not connected, so the script could not be checked"],
+                "issues": [], "platforms": {}, "summary": "Connect Claude in Integrations to check scripts."}
+    body = {"title": script.get("title"), "lines": [sc.get("spoken", "") for sc in script.get("scenes", [])] or
+            [script.get("spoken_full", "")], "hook_title": script.get("hook_title"), "hook_subtitle": script.get("hook_subtitle"),
+            "on_screen_keywords": script.get("keywords", []), "call_to_action": script.get("cta")}
+    try:
+        rv = claude.structured(SCRIPT_SYSTEM, json.dumps(body, ensure_ascii=False), ScriptReview,
+                               project_id=project_id, purpose="script_guidelines", effort="low")
+    except StageError as e:
+        return {"passed": False, "checked": False, "blocking": [f"the guideline check could not run ({e})"], "issues": [],
+                "platforms": {}, "summary": "Try the check again once Claude works."}
+    issues = [i.model_dump() for i in rv.issues]
+    blocks = [i for i in issues if i["severity"] == "block"]
+    per = {p: ("blocked" if any(p in i["platforms"] for i in blocks) else
+               "review" if any(p in i["platforms"] for i in issues) else "clear") for p in PLATFORMS}
+    log(f"Script guideline check: {len(blocks)} blocking, {len(issues) - len(blocks)} warnings")
+    return {"passed": not blocks, "checked": True, "blocking": [f"{i['quote']}: {i['problem']}" for i in blocks],
+            "issues": issues, "platforms": per, "summary": rv.summary}
 
 SYSTEM = """You are a strict content-policy reviewer for short-form videos about e-commerce (Amazon FBA, Shopify,
-China sourcing, AI tools) that will be posted to TikTok, Instagram Reels, Facebook Reels and YouTube Shorts.
+China sourcing, AI tools) and life in China (buying, travel, food) that will be posted to TikTok, Instagram Reels,
+Facebook Reels, YouTube Shorts, Douyin and WeChat Channels.
 Review the material against those platforms' community guidelines, branded-content/ads-adjacent rules and
 copyright rules. Report only real risks, each with the exact quote or frame, why it is a problem, which
 platforms it affects and a concrete fix (a rewritten line when it is text).
@@ -31,7 +79,8 @@ fake results, scams, hate, sexual content, dangerous acts, a visible third-party
 copyrighted characters/logos used as the main visual); warn = may limit reach or needs a disclaimer (bold
 earnings claims, "comment X" engagement bait on Facebook, health/finance advice without context, brand names
 used in a way that implies endorsement); info = best practice. Naming platforms like Amazon or Shopify in an
-educational way is fine. If nothing is wrong return an empty issues list."""
+educational way is fine. If nothing is wrong return an empty issues list.
+""" + CHINA_RULES
 
 
 def _check(name, status, detail, critical=False, platforms=None, fix=""):
@@ -82,9 +131,9 @@ def run(master: Path, edl, avatar_mode, workdir: Path, project_id=None, script=N
     # ---- 3. AI disclosure
     if avatar_mode == "heygen":
         checks.append(_check("AI-generated presenter", "warn",
-                             "the presenter is an AI avatar. TikTok, YouTube, Instagram and Facebook require realistic AI content to be labelled.",
+                             "the presenter is an AI avatar. TikTok, YouTube, Instagram, Facebook, Douyin and WeChat Channels require realistic AI content to be labelled.",
                              fix="When posting: TikTok → 'AI-generated content' toggle; YouTube → 'Altered or synthetic content: Yes'; "
-                                 "Instagram/Facebook → 'Add AI label'"))
+                                 "Instagram/Facebook → 'Add AI label'; Douyin → 作品声明 'AI生成' / 内容由AI生成; WeChat Channels → 声明 '内容由AI生成'"))
     # ---- 4. words (Claude)
     reviewed, rv = False, None
     if claude.configured():

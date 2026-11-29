@@ -60,8 +60,10 @@ def get_setting(key):
 
 
 def video_language():
-    """'english' or 'roman_urdu' (Settings > Video language). The old 'auto' value meant English-only videos."""
+    """'english', 'roman_urdu' or 'mandarin' (Settings > Video language). The old 'auto' value meant English-only videos."""
     lang = get_setting("preferences").get("language", "roman_urdu")
+    if lang == "mandarin":
+        return "mandarin"
     return "english" if lang in ("english", "auto") else "roman_urdu"
 
 

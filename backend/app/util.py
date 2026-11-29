@@ -69,5 +69,22 @@ ARABIC = re.compile(r"[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]")
 DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 
 
+CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]")
+
+
+def has_cjk(text):
+    return bool(CJK.search(text or ""))
+
+
+def join_words(words):
+    """Join caption words: Chinese has no spaces between words, other languages do."""
+    out = ""
+    for w in words:
+        if out and not (has_cjk(out[-1]) or has_cjk(w[:1])):
+            out += " "
+        out += w
+    return out
+
+
 def has_non_roman(text):
     return bool(ARABIC.search(text) or DEVANAGARI.search(text))

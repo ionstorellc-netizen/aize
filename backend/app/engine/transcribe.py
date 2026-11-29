@@ -45,7 +45,7 @@ def transcribe(path: Path, workdir: Path, roman=True, prompt=None, language=None
     if roman:
         kw.update(language="en", initial_prompt=prompt)
     elif language:
-        kw.update(language=language)
+        kw.update(language=language, initial_prompt=prompt)
     segs, info = m.transcribe(audio, **kw)
     words, segments = [], []
     for s in segs:

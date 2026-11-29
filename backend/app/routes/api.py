@@ -397,7 +397,9 @@ def edit_script(sid: int, body: ScriptEdit):
             d["spoken_full"] = " ".join(sc.get("spoken", "") for sc in d["scenes"])
             d["subtitle_transcript"] = [sc.get("spoken", "") for sc in d["scenes"]]
         d["word_count"] = word_count(d.get("spoken_full", ""))
-        d["estimated_duration_s"] = round(d["word_count"] / 2.6, 1)
+        from ..agents.content import estimate_seconds
+        d["estimated_duration_s"] = estimate_seconds(d.get("spoken_full", ""))
+        d.pop("guidelines", None)  # edited: it is checked again before approval
         x.data = d
         if body.title:
             x.title = body.title
@@ -406,8 +408,40 @@ def edit_script(sid: int, body: ScriptEdit):
     return {"ok": True}
 
 
+def _check_script(sid):
+    from ..agents.compliance import check_script
+    with SessionLocal() as s:
+        x = s.get(Script, sid)
+        if not x:
+            raise HTTPException(404, "Script not found")
+        d = dict(x.data or {})
+        pid = x.project_id
+    g = check_script(d, project_id=pid)
+    with SessionLocal() as s:
+        x = s.get(Script, sid)
+        d = dict(x.data or {})
+        d["guidelines"] = g
+        x.data = d
+        s.commit()
+    return g
+
+
+@r.post("/scripts/{sid}/check")
+def check_script_route(sid: int):
+    """Check the script against Douyin, WeChat Channels, TikTok, Instagram, Facebook and YouTube guidelines."""
+    return _check_script(sid)
+
+
 @r.post("/scripts/{sid}/approve")
 def approve_script(sid: int):
+    with SessionLocal() as s:
+        x = s.get(Script, sid)
+        g = (x.data or {}).get("guidelines") if x else None
+    if not g or not g.get("checked"):
+        g = _check_script(sid)
+    if not g.get("passed"):
+        raise HTTPException(400, "This script can't be approved yet because it breaks platform guidelines: "
+                            + "; ".join(g.get("blocking", [])[:4]) + ". Edit the lines (suggested fixes are shown) and approve again.")
     with SessionLocal() as s:
         x = s.get(Script, sid)
         x.status = "approved"

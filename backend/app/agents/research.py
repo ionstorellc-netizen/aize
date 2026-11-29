@@ -18,7 +18,16 @@ CATEGORY_QUERIES = {
                "amazon product listing optimization"],
     "Shopify": ["shopify dropshipping", "shopify store tips", "dropshipping winning product"],
     "China Sourcing": ["china sourcing yiwu market", "guangzhou wholesale market", "alibaba supplier tips",
-                       "1688 sourcing", "china factory product sourcing"],
+                       "1688 sourcing", "china factory product sourcing", "visiting chinese supplier factory",
+                       "义乌 采购", "1688 找供应商"],
+    "China Life": ["living in china as a foreigner", "foreigner daily life in china", "cost of living in china 2026",
+                   "pakistani in china vlog", "china life vlog", "外国人在中国生活", "老外 中国 日常"],
+    "China Buying": ["taobao buying guide", "1688 buying guide for beginners", "pinduoduo vs taobao", "yiwu market tour",
+                     "shopping in china haul", "淘宝 购物 攻略", "义乌小商品市场"],
+    "China Travel": ["china travel vlog 2026", "china high speed train travel", "china travel tips first time",
+                     "chongqing travel", "visa free china travel", "中国旅行 vlog", "外国人 中国旅游"],
+    "Chinese Food": ["chinese street food", "chinese food tour", "foreigner tries chinese food", "china night market food",
+                     "halal food in china", "中国美食 街头小吃", "老外 吃 中国菜"],
     "AI Automation": ["ai ecommerce automation", "ai tools amazon sellers", "chatgpt amazon listing"],
     "Product Hunting": ["amazon product research", "winning product hunting", "product research amazon fba"],
     "E-commerce News": ["amazon seller news", "ecommerce news 2026"],
@@ -27,7 +36,10 @@ CATEGORY_QUERIES = {
 }
 NICHE_WORDS = {"amazon", "fba", "fbm", "shopify", "dropshipping", "alibaba", "yiwu", "guangzhou", "china", "sourcing",
                "wholesale", "private", "label", "ppc", "listing", "product", "ecommerce", "e-commerce", "seller",
-               "supplier", "factory", "brand", "1688", "ai", "automation", "shipping"}
+               "supplier", "factory", "brand", "1688", "ai", "automation", "shipping", "chinese", "taobao", "pinduoduo",
+               "travel", "food", "vlog", "foreigner", "beijing", "shanghai", "shenzhen", "chongqing", "chengdu",
+               "market", "street", "life", "living", "visa", "train", "halal",
+               "中国", "义乌", "淘宝", "美食", "旅行", "旅游", "外国人", "老外", "采购", "供应商", "生活", "小吃", "攻略"}
 
 
 AUDIENCE = {
@@ -35,6 +47,8 @@ AUDIENCE = {
                    "Saudi Arabia, UAE, USA, UK, Canada, Australia, Japan; Shopify; China sourcing)."),
     "english": ("English short videos (audience: English-speaking e-commerce beginners and sellers worldwide, mainly\n"
                 "USA, UK, Canada, Australia and the Gulf; Amazon, Shopify, China sourcing)."),
+    "mandarin": ("Mandarin Chinese short videos for Douyin, WeChat Channels and Chinese-speaking viewers worldwide: a foreign\n"
+                 "entrepreneur's view of life in China, suppliers and buying, travel and food, plus e-commerce."),
 }
 
 
@@ -56,7 +70,8 @@ def _metrics(v):
     v["age_days"] = round(age, 1) if age else None
     v["views_per_day"] = round(views / age, 1) if views is not None and age else None
     v["engagement_rate"] = (round(((likes or 0) + (comments or 0)) / views * 100, 2) if views else None)
-    words = set((v.get("title", "") + " " + " ".join(v.get("tags", []))).lower().replace("#", " ").split())
+    text = (v.get("title", "") + " " + " ".join(v.get("tags", []))).lower().replace("#", " ")
+    words = set(text.split()) | {w for w in NICHE_WORDS if not w.isascii() and w in text}
     v["niche_relevance"] = round(min(1.0, len(words & NICHE_WORDS) / 3), 2)
     return v
 
@@ -98,7 +113,8 @@ Rules:
 - Use only the videos provided. Every opportunity's source_urls must be copied exactly from the provided urls.
 - Never invent numbers. Your 0-10 scores are your judgement and will be labelled 'estimated'.
 - Prefer topics this creator can teach credibly (Amazon FBA/FBM, private label, China sourcing, product hunting,
-  AI for e-commerce). Avoid get-rich-quick claims.
+  AI for e-commerce, and first-hand life in China: buying, suppliers, travel, food). Avoid get-rich-quick claims and
+  anything political or sensitive in China.
 - audience_questions, trending_subjects and hook_patterns must be derived from the provided titles/descriptions."""
 
 
@@ -112,12 +128,18 @@ def run(run_id, log=print):
         if not youtube.configured():
             raise StageError("Viral research needs the YouTube Data API key (Integrations). No results were generated.")
         queries = [query] if query else []
+        china = [c for c in cats if c.startswith("China") or c == "Chinese Food"]
         for c in cats or ["Amazon", "China Sourcing", "Product Hunting"]:
             cq = CATEGORY_QUERIES.get(c, [])
-            if video_language() == "english":
+            if video_language() != "roman_urdu":
                 cq = [q for q in cq if not q.endswith((" urdu", " hindi"))]
-            queries += cq[:2]
-        queries = list(dict.fromkeys(q for q in queries if q))[:8]
+            zh = [q for q in cq if not q.isascii()]
+            en = [q for q in cq if q.isascii()]
+            if c in china:  # wider sweep for the China niche, including Chinese-language videos on YouTube
+                queries += en[:3] + zh[:2 if video_language() == "mandarin" else 1]
+            else:
+                queries += en[:2]
+        queries = list(dict.fromkeys(q for q in queries if q))[:12 if china else 8]
         regions = (markets or [None])[:2]
         ids = []
         for q in queries:
@@ -143,7 +165,7 @@ def run(run_id, log=print):
             comp.append({**ch, "found_videos": len(vids), "found_views": sum(v.get("views") or 0 for v in vids),
                          "top_videos": vids[:5]})
         comp.sort(key=lambda c: (c["found_views"], c.get("followers") or 0), reverse=True)
-        comp = comp[:15]
+        comp = comp[:25]
 
         if claude.configured():
             compact = [{k: v.get(k) for k in ("url", "title", "channel", "published_at", "views", "likes", "comments",
@@ -182,6 +204,9 @@ def run(run_id, log=print):
                       for c in comp],
                   "opportunities": opps, "insights": insights,
                   "notes": ["YouTube metrics are verified API values at research time.",
+                            "Douyin and WeChat Channels have no free public API for trends or view counts, so China-niche "
+                            "research uses YouTube (including Chinese-language videos); check Douyin's own 抖音热点 / "
+                            "creator centre for what is trending there.",
                             "TikTok: the official Research API is restricted to approved researchers, so TikTok accounts must be added manually.",
                             "Instagram: add accounts by username in Competitor Intelligence once the Graph API is configured."]}
         with SessionLocal() as s:

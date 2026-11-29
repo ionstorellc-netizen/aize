@@ -3,6 +3,8 @@ and the renderer turns into an MP4. Everything that sits on spoken words is anch
 (src_t), so cutting/trimming/reordering shots keeps overlays and subtitles locked to the words.
 """
 import re
+
+from ..util import has_cjk, join_words
 import uuid
 
 NICHE_TERMS = [
@@ -220,7 +222,7 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
             j = start_i
             while j + 1 < len(isl) and isl[j + 1]["e"] - isl[start_i]["s"] < hi:
                 j += 1
-                if isl[j]["e"] - isl[start_i]["s"] >= lo and re.search(r"[,.?!]$", isl[j]["w"]):
+                if isl[j]["e"] - isl[start_i]["s"] >= lo and re.search(r"[,.?!，。？！、]$", isl[j]["w"]):
                     break
             src_in = max(0.0, isl[start_i]["s"] - (pad if start_i == 0 else 0.0))
             src_out = isl[j]["e"] + (pad if j == len(isl) - 1 else 0.0)
@@ -262,9 +264,10 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
     for i, w in enumerate(kept_words):
         cur.append(w)
         nxt = kept_words[i + 1] if i + 1 < len(kept_words) else None
-        text_len = len(" ".join(x["w"] for x in cur))
-        brk = (len(cur) >= sub["max_words_per_line"] or text_len >= sub["max_chars_per_line"]
-               or re.search(r"[,.?!]$", w["w"]) or nxt is None or nxt["s"] - w["e"] > 0.45)
+        joined = join_words([x["w"] for x in cur])
+        text_len = len(joined) + sum(1 for c in joined if has_cjk(c))  # Chinese characters are about twice as wide
+        brk = (len(cur) >= sub["max_words_per_line"] * (3 if has_cjk(w["w"]) else 1) or text_len >= sub["max_chars_per_line"]
+               or re.search(r"[,.?!，。？！、]$", w["w"]) or nxt is None or nxt["s"] - w["e"] > 0.45)
         if brk:
             phrases.append(cur)
             cur = []
@@ -362,7 +365,7 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
                     continue
                 used.add(term)
                 title_spans.append((t0, t0 + 1.4))
-                label = " ".join(x["w"] for x in kept_words[idx:idx + len(parts)]).strip(",.?!")
+                label = join_words([x["w"] for x in kept_words[idx:idx + len(parts)]]).strip(",.?!，。？！")
                 edl["titles"].append({"id": _id(), "kind": "keyword", "src_t": w["s"], "dur": 1.4,
                                       "text": label, "sub": ""})
                 edl["sfx"].append({"id": _id(), "src_t": w["s"], "kind": "click"})
@@ -372,8 +375,9 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
 
     # 6) CTA over the last seconds
     c = cta or {}
-    edl["cta"] = {"text": c.get("text") or "Comment \"MENTOR\" and I'll send you the details",
-                  "sub": c.get("sub") or "MENTOR", "dur": cta_len, "fade": style["cta"]["end_fade_s"]}
+    zh = any(has_cjk(w["w"]) for w in kept_words)
+    edl["cta"] = {"text": c.get("text") or ("关注我，看更多" if zh else "Follow for more"),  # no 'comment X' bait
+                  "sub": c.get("sub") or "", "dur": cta_len, "fade": style["cta"]["end_fade_s"]}
     return edl
 
 

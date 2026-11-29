@@ -201,8 +201,14 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
         vin = n
         n += 1
         fade = f"fade=t=in:st=0:d=0.12:alpha=1,fade=t=out:st={max(0, d - 0.12):.3f}:d=0.12:alpha=1"
+        bst = style["broll"]
         if b.get("mode") == "full":
-            fc.append(f"[{vin}:v]{trim},fps={fps},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+            zoom = ""
+            if bst.get("full_motion") == "slow_zoom":  # Ken Burns push-in like the reference
+                nf = max(1, int(d * fps))
+                zoom = (f"scale=w='trunc({W}*(1+0.08*n/{nf})/2)*2':h='trunc({H}*(1+0.08*n/{nf})/2)*2':eval=frame,"
+                        f"crop={W}:{H},")
+            fc.append(f"[{vin}:v]{trim},fps={fps},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},{zoom}"
                       f"setsar=1,{_grade_filter(edl.get('grade', {}))},format=yuva420p,{fade},setpts=PTS+{t:.3f}/TB[b{i}]")
             fc.append(f"[{cur}][b{i}]overlay=0:0:eof_action=pass:enable='between(t,{t:.3f},{t + d:.3f})'[vb{i}]")
         else:
@@ -220,7 +226,13 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
             fc.append(f"[bf{i}][ba{i}]overlay={pad}:{pad}:format=auto,format=yuva420p,{fade},setpts=PTS+{t:.3f}/TB[b{i}]")
             x = (W - cwid) // 2 - pad
             y0 = int(H * card["y_ratio"]) - pad
-            yexp = f"{y0}+50*max(0\\,1-(t-{t:.3f})/0.22)"
+            motion = bst.get("card_motion", "pop_in")
+            if motion == "cut":
+                yexp = f"{y0}"
+            elif motion == "slide_in":
+                yexp = f"{y0}+260*pow(max(0\\,1-(t-{t:.3f})/0.3)\\,2)"
+            else:
+                yexp = f"{y0}+50*max(0\\,1-(t-{t:.3f})/0.22)"
             fc.append(f"[{cur}][b{i}]overlay=x={x}:y='{yexp}':eof_action=pass:enable='between(t,{t:.3f},{t + d:.3f})'[vb{i}]")
         cur = f"vb{i}"
 

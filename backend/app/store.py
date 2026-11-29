@@ -26,7 +26,8 @@ DEFAULT_PREFERENCES = {
     "audio": {"music": "generated_pad", "music_asset_id": None},
     "require_final_approval": True,
     "default_style_id": "default",     # editing reference used when none is picked
-    "ask_style_each_video": True,      # pause before editing and ask which reference to copy
+    "ask_style_each_video": True,      # pause before editing and ask which reference to copy + B-roll source
+    "broll_source_default": "mix",     # stock | mine | mix (used when not asking)
     "heygen_engine": "avatar_iii",  # avatar_iii (cheaper) | avatar_iv | heygen-avatar-6 (newest)
     "whisper_prompt": "Toh dosto, aaj hum baat karenge Amazon FBA, private label, product hunting aur China sourcing ke baare mein. Agar aap business start karna chahte hain to yeh video zaroor dekhein.",
 }

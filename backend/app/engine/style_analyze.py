@@ -96,6 +96,8 @@ class StyleVision(BaseModel):
     cards: CardStyle
     grade: GradeRead
     punch_in_zooms: Literal["none", "subtle", "strong"]
+    card_entry_motion: Literal["cut", "pop_in", "slide_in"]
+    fullscreen_broll_motion: Literal["static", "slow_zoom"]
     end_call_to_action_card: bool
     summary: str
     suggested_name: str
@@ -119,6 +121,8 @@ where 1 is neutral, warmth -0.1 (cool) to 0.1 (warm), vignette 0-0.5).
 Caption position_y_ratio is the vertical centre of the caption as a fraction of the frame height (0 top, 1 bottom).
 Colours are #RRGGBB hex. When there is no word highlight, set active_word_color and upcoming_word_color equal to
 text_color. Fonts: choose the closest of: {FONT_HELP}
+card_entry_motion: how floating cards appear (cut = just appear, pop_in = scale/bounce in, slide_in = slide from
+below or the side). fullscreen_broll_motion: whether full-screen B-roll/screenshots slowly zoom (Ken Burns) or stay static.
 Ignore creator handles, logos and watermarks (they are never copied). summary: 2-3 plain sentences describing the
 editing style (rhythm, captions, B-roll use). suggested_name: a 2-4 word name for this style."""
 
@@ -288,7 +292,7 @@ def analyze(video, workdir, base_profile, name="", use_claude=True, log=print, s
     summary, suggested = "", ""
     vision_used = False
     if use_claude and structured and image_block and dur > 0:
-        step = max(1.0, dur / 48.0)
+        step = max(0.75, dur / 72.0)
         log("Sampling frames for the visual read")
         sheets, big, times = _contact_sheets(video, workdir, dur, step)
         content = [{"type": "text", "text": f"Reference video: {dur:.1f}s. Contact sheets follow, one tile every {step:.1f}s."}]
@@ -299,6 +303,9 @@ def analyze(video, workdir, base_profile, name="", use_claude=True, log=print, s
         log("Reading captions, titles, B-roll and grade with Claude vision")
         vis = structured(SYSTEM, content, StyleVision)
         _apply_vision(prof, vis, step, measured)
+        prof["timeline"] = _timeline(vis.frames, step, dur, shots)
+        prof["match"] = "timeline"  # place B-roll, titles and re-frames where the reference has them
+        measured["broll_slots"] = len(prof["timeline"]["broll"])
         summary, suggested = vis.summary, vis.suggested_name
         vision_used = True
     measured["vision"] = vision_used
@@ -312,6 +319,42 @@ def analyze(video, workdir, base_profile, name="", use_claude=True, log=print, s
         prof["notes"] += (" Captions, titles and B-roll layout were NOT read from the video (Claude is not configured), "
                           "so they use the built-in look; adjust them in the form.")
     return prof, measured, summary, suggested
+
+
+def _timeline(frames, step, dur, shots):
+    """The reference's edit as a timeline of fractions (0-1) of its length, so it can be laid over any new video:
+    B-roll slots (start, end, card/full), big-title moments and presenter re-frame points."""
+    fr = sorted(frames, key=lambda f: f.t)
+    kind = lambda f: ("full" if f.layout in ("fullscreen_broll", "fullscreen_graphic") else
+                      "card" if f.layout in ("presenter_with_card", "split_screen") else None)
+    slots, cur = [], None
+    for f in fr:
+        k = kind(f)
+        cut_inside = cur and any(cur["last"] + 0.05 < t <= f.t for t in shots)
+        if k and cur and k == cur["mode"] and f.t - cur["last"] <= step * 1.6 and not cut_inside:
+            cur["last"] = f.t
+            continue
+        if cur:
+            slots.append(cur)
+        cur = {"s": f.t, "last": f.t, "mode": k} if k else None
+    if cur:
+        slots.append(cur)
+    out = []
+    for c in slots:
+        s0 = max(0.0, c["s"] - step * 0.5)
+        e0 = min(dur, c["last"] + step * 0.5)
+        # snap the edges to a nearby measured cut, which is more precise than the frame sampling
+        s0 = min(shots, key=lambda t: abs(t - s0), default=s0) if any(abs(t - s0) < step * 0.6 for t in shots) else s0
+        e0 = min(shots, key=lambda t: abs(t - e0), default=e0) if any(abs(t - e0) < step * 0.6 for t in shots) else e0
+        if e0 - s0 >= 0.6:
+            out.append({"s": round(s0 / dur, 4), "e": round(e0 / dur, 4), "mode": c["mode"]})
+    titles, prev = [], False
+    for f in fr:
+        if f.big_title_visible and not prev:
+            titles.append(round(max(0.0, f.t - step * 0.5) / dur, 4))
+        prev = f.big_title_visible
+    return {"duration": round(dur, 2), "broll": out, "titles": titles,
+            "reframes": [round(t / dur, 4) for t in shots], "captions": any(f.caption_visible for f in fr)}
 
 
 SIZE_PX = {"small": 52, "medium": 66, "large": 84, "huge": 104}
@@ -365,6 +408,8 @@ def _apply_vision(prof, vis: StyleVision, step, measured):
     zw, zm, zc, push = ZOOMS[vis.punch_in_zooms]
     prof["camera"]["framings"] = [{"name": "wide", "zoom": zw}, {"name": "medium", "zoom": zm}, {"name": "close", "zoom": zc}]
     prof["camera"]["slow_push_in_per_s"] = push
+    prof["broll"]["card_motion"] = vis.card_entry_motion
+    prof["broll"]["full_motion"] = vis.fullscreen_broll_motion
 
     # ---- captions
     c, s = vis.captions, prof["subtitles"]

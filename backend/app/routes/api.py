@@ -43,7 +43,8 @@ def ser_project(p: Project, full=False):
                        "started_at": s.started_at.isoformat() if s.started_at else None,
                        "finished_at": s.finished_at.isoformat() if s.finished_at else None} for s in p.stages],
            "script_id": d.get("script_id"), "idea_id": d.get("idea_id"), "research_run_id": d.get("research_run_id"),
-           "recording_asset_id": d.get("recording_asset_id"), "style_id": d.get("style_id")}
+           "recording_asset_id": d.get("recording_asset_id"), "style_id": d.get("style_id"),
+           "broll_source": d.get("broll_source")}
     pdir = project_dir(p.id)
     exp = pdir / "export"
     mp4s = list(exp.glob("*.mp4")) if exp.exists() else []
@@ -57,6 +58,8 @@ def ser_project(p: Project, full=False):
         out["has_edl"] = "edl" in d
         qcf = pdir / "qc.json"
         out["qc"] = json.loads(qcf.read_text()) if qcf.exists() else None
+        cf = pdir / "compliance.json"
+        out["compliance"] = json.loads(cf.read_text()) if cf.exists() else None
         with SessionLocal() as s:
             jobs = s.query(Job).filter_by(project_id=p.id).order_by(Job.id.desc()).limit(5).all()
             out["jobs"] = [{"id": j.id, "kind": j.kind, "status": j.status, "error": j.error, "log": j.log[-6000:]}
@@ -437,6 +440,7 @@ class ProjectIn(BaseModel):
     script_id: int | None = None
     research_run_id: int | None = None
     style_id: str | None = None  # empty = ask me before editing
+    broll_source: str | None = None  # stock | mine | mix; empty = ask me
     auto_start: bool = True
 
 
@@ -461,6 +465,8 @@ def create_project(body: ProjectIn):
             data["research_run_id"] = body.research_run_id
         if body.style_id and S.get_meta(body.style_id):
             data["style_id"] = body.style_id
+        if body.broll_source in master.BROLL_SOURCES:
+            data["broll_source"] = body.broll_source
         p = Project(title=body.title, topic=body.topic, category=body.category, avatar_mode=body.avatar_mode, data=data)
         master.create_stages(p)
         s.add(p)
@@ -540,6 +546,10 @@ def approve_stage(pid: int, stage: str):
     elif stage == "style_choice":
         if not ctx.data().get("style_id"):
             ctx.update(style_id=S.default_style_id())
+        if ctx.data().get("broll_source") not in master.BROLL_SOURCES:
+            ctx.update(broll_source=get_setting("preferences").get("broll_source_default", "mix"))
+    elif stage == "compliance_check":
+        ctx.update(compliance_override=True)
     elif stage == "quality_control":
         ctx.update(qc_override=True)
         reset_from(pid, "export")
@@ -564,32 +574,46 @@ def _set_stage_completed(pid, name, msg):
 def retry_stage(pid: int, stage: str):
     if stage not in master.STAGE_NAMES:
         raise HTTPException(404)
-    if stage in ("quality_control", "export", "audio_mixing"):
-        master.Ctx(pid).update(final_approved=False, qc_override=False)
+    if stage in ("quality_control", "export", "audio_mixing", "compliance_check"):
+        master.Ctx(pid).update(final_approved=False, qc_override=False, compliance_override=False)
     if stage == "style_choice":  # re-running the choice asks again
-        master.Ctx(pid).update(style_id=None, final_approved=False, qc_override=False)
+        master.Ctx(pid).update(style_id=None, broll_source=None, final_approved=False, qc_override=False)
     reset_from(pid, stage)
     return {"job_id": enqueue("pipeline", project_id=pid)}
 
 
 class StyleChoice(BaseModel):
-    style_id: str
+    style_id: str | None = None
+    broll_source: str | None = None  # stock | mine | mix
 
 
 @r.post("/projects/{pid}/style")
 def choose_style(pid: int, body: StyleChoice):
-    """Pick the editing reference for a project. Re-edits the video if it was already edited in another style."""
-    m = S.get_meta(body.style_id)
-    if not m or m["status"] != "ready":
-        raise HTTPException(400, "That editing reference is not ready yet.")
+    """Pick the editing reference and/or the B-roll source for a project. Re-edits the video if it was already
+    edited with a different choice."""
     ctx = master.Ctx(pid)
-    old = ctx.data().get("style_id")
-    ctx.update(style_id=body.style_id)
+    d = ctx.data()
+    upd = {}
+    if body.style_id:
+        m = S.get_meta(body.style_id)
+        if not m or m["status"] != "ready":
+            raise HTTPException(400, "That editing reference is not ready yet.")
+        upd["style_id"] = body.style_id
+    if body.broll_source:
+        if body.broll_source not in master.BROLL_SOURCES:
+            raise HTTPException(400, "broll_source must be stock, mine or mix")
+        upd["broll_source"] = body.broll_source
+    changed = any(d.get(k) != v for k, v in upd.items())
+    ctx.update(**upd)
+    d = ctx.data()
     with SessionLocal() as s:
         stages = {st.name: st.status for st in s.query(Stage).filter_by(project_id=pid)}
     first = "style_choice" if "style_choice" in stages else "broll_selection"
-    if stages.get(first) == "requires_approval" or (old != body.style_id and stages.get(first) in ("completed", "skipped", "failed")):
-        ctx.update(final_approved=False, qc_override=False)
+    waiting = stages.get(first) == "requires_approval"
+    if waiting and not (d.get("style_id") and d.get("broll_source") in master.BROLL_SOURCES):
+        return {"ok": True, "rerun": False, "needs": "style_id" if not d.get("style_id") else "broll_source"}
+    if waiting or (changed and stages.get(first) in ("completed", "skipped", "failed")):
+        ctx.update(final_approved=False, qc_override=False, compliance_override=False)
         reset_from(pid, first)
         enqueue("pipeline", project_id=pid)
         return {"ok": True, "rerun": True}
@@ -621,7 +645,7 @@ async def upload_recording(pid: int, file: UploadFile = File(...)):
 def duplicate(pid: int):
     with SessionLocal() as s:
         p = s.get(Project, pid)
-        keep = {k: v for k, v in (p.data or {}).items() if k in ("idea_id", "research_run_id", "script_id", "topic_approved", "cta", "style_id")}
+        keep = {k: v for k, v in (p.data or {}).items() if k in ("idea_id", "research_run_id", "script_id", "topic_approved", "cta", "style_id", "broll_source")}
         q = Project(title=p.title + " (copy)", topic=p.topic, category=p.category, avatar_mode=p.avatar_mode, data=keep)
         master.create_stages(q)
         s.add(q)
@@ -725,14 +749,17 @@ def job(jid: int):
 # ------------------------------------------------------------------ assets / library
 
 @r.get("/assets")
-def assets(kind: str | None = None):
+def assets(kind: str | None = None, mine: bool = False):
     with SessionLocal() as s:
         q = s.query(Asset)
         if kind:
             q = q.filter(Asset.kind.in_(kind.split(",")))
+        if mine:  # your reusable library (uploads + imports), not clips downloaded for one video
+            q = q.filter(Asset.project_id.is_(None))
         return [{"id": a.id, "kind": a.kind, "name": a.name, "tags": a.tags, "source": a.source, "license": a.license,
                  "source_url": a.source_url, "duration": a.duration, "width": a.width, "height": a.height,
-                 "project_id": a.project_id, "url": media_url(a.path), "created_at": a.created_at.isoformat()}
+                 "project_id": a.project_id, "url": media_url(a.path), "created_at": a.created_at.isoformat(),
+                 "description": (a.meta or {}).get("description", "")}
                 for a in q.order_by(Asset.id.desc()).limit(500)]
 
 
@@ -757,7 +784,23 @@ async def upload_asset(file: UploadFile = File(...), kind: str = Form("broll"), 
                   duration=info["duration"] or None, width=v.get("width"), height=v.get("height"))
         s.add(a)
         s.commit()
-        return {"id": a.id}
+        aid = a.id
+    if kind in ("broll", "image") and claude.configured():
+        enqueue("describe_asset", asset_id=aid)  # so the B-roll agent knows what your clip shows
+    return {"id": aid}
+
+
+@r.post("/assets/describe-missing")
+def describe_missing():
+    if not claude.configured():
+        raise HTTPException(400, "Connect Claude in Integrations first.")
+    n = 0
+    with SessionLocal() as s:
+        for a in s.query(Asset).filter(Asset.kind.in_(["broll", "image"]), Asset.project_id.is_(None)):
+            if not (a.meta or {}).get("description"):
+                enqueue("describe_asset", asset_id=a.id)
+                n += 1
+    return {"queued": n}
 
 
 class AssetPatch(BaseModel):

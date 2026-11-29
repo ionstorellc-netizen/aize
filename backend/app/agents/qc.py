@@ -26,8 +26,9 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
     ok_res = v.get("width") == exp["width"] and v.get("height") == exp["height"]
     checks.append(_check("Aspect ratio / resolution", "pass" if ok_res else "fail",
                          f"{v.get('width')}x{v.get('height')} (9:16 {exp['width']}x{exp['height']} required)", critical=True))
-    checks.append(_check("Frame rate", "pass" if abs((v.get("fps") or 0) - exp["fps"]) < 0.5 else "fail",
-                         f"{v.get('fps')} fps", critical=True))
+    want_fps = (edl.get("canvas") or {}).get("fps") or exp["fps"]  # the edit's frame rate is what gets rendered
+    checks.append(_check("Frame rate", "pass" if abs((v.get("fps") or 0) - want_fps) < 0.5 else "fail",
+                         f"{v.get('fps')} fps (edit is {want_fps} fps)", critical=True))
     checks.append(_check("Export integrity (codecs)",
                          "pass" if v.get("codec") == "h264" and a.get("codec") == "aac" else "fail",
                          f"video {v.get('codec')}, audio {a.get('codec')}", critical=True))

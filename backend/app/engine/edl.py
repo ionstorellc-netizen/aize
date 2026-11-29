@@ -86,6 +86,102 @@ def trim_redundant(sents, max_s, keep_ids=None):
 
 # ------------------------------------------------------------------ build
 
+def _timeline_segments(islands, pad, tl, framings, pattern):
+    """Shots that change framing at the same relative moments as the reference. Pause removal still makes jump
+    cuts, but a jump cut keeps the current framing unless the reference re-frames there too."""
+    est = sum(isl[-1]["e"] - isl[0]["s"] + 2 * pad for isl in islands)
+    targets = sorted(f * est for f in tl.get("reframes", []))
+    segs, k, out_t, last_cut = [], 0, 0.0, 0.0
+    for isl in islands:
+        base = out_t + pad - isl[0]["s"]  # output time of a source time inside this island
+        cuts = [0]
+        for j in range(1, len(isl)):
+            t_out = base + isl[j]["s"]
+            if any(last_cut + 0.8 < tg <= t_out for tg in targets) and t_out - last_cut >= 0.8:
+                cuts.append(j)
+                last_cut = t_out
+        cuts.append(len(isl))
+        for a, b in zip(cuts, cuts[1:]):
+            src_in = isl[a]["s"] - pad if a == 0 else (isl[a - 1]["e"] + isl[a]["s"]) / 2
+            src_out = isl[b - 1]["e"] + pad if b == len(isl) else (isl[b - 1]["e"] + isl[b]["s"]) / 2
+            if a > 0:
+                k += 1  # a reference re-frame inside the island
+            name = pattern[k % len(pattern)]
+            segs.append({"id": _id(), "src_in": round(max(0.0, src_in), 3), "src_out": round(src_out, 3),
+                         "framing": name, "zoom": framings[name], "push": True, "transition": "cut"})
+        out_t += isl[-1]["e"] - isl[0]["s"] + 2 * pad
+        # a jump cut between islands only changes framing when the reference re-frames near here
+        if any(abs(tg - out_t) < 0.6 for tg in targets):
+            k += 1
+            last_cut = out_t
+    return segs
+
+
+def _place_on_timeline(edl, tl, total, broll_plan, style, tmap, tinv, kept_words, kw_list, hook_on):
+    """Lay the reference's B-roll slots and title moments over the new video (scaled to its length) and fill each
+    slot with the B-roll candidate whose sentence is closest in time."""
+    cta_fade = style["cta"].get("end_fade_s", 1.2)
+    cands = []
+    for it in broll_plan or []:
+        t = tmap(it["src_t"])
+        if t is not None:
+            cands.append({**it, "_t": t})
+    used = set()
+    for slot in tl.get("broll", []):
+        s0, e0 = slot["s"] * total, min(slot["e"] * total, total - cta_fade * 0.5)
+        if e0 - s0 < 0.5:
+            continue
+        free_c = [c for i, c in enumerate(cands) if i not in used]
+        if not free_c:
+            break
+        # prefer a clip about the sentence being spoken in the slot (anchor before/at the slot start)
+        best = min(range(len(cands)), key=lambda i: (i in used, abs(cands[i]["_t"] - s0) + (0.6 if cands[i]["_t"] > e0 else 0)))
+        if best in used:
+            break
+        used.add(best)
+        c = cands[best]
+        src_t = tinv(s0 + 1e-3)
+        if src_t is None:
+            continue
+        mode = slot["mode"]
+        edl["broll"].append({"id": _id(), "src_t": round(src_t, 3), "dur": round(e0 - s0, 2), "path": c["path"],
+                             "media": c.get("media", "video"), "mode": mode, "label": c.get("label", ""),
+                             "query": c.get("query", ""), "asset_id": c.get("asset_id"), "source": c.get("source", ""),
+                             "in": c.get("in", 0.0), "sentence": c.get("sentence", "")})
+        edl["sfx"].append({"id": _id(), "src_t": round(src_t, 3), "kind": "whoosh" if mode == "full" else "pop"})
+    # titles: the reference's big-title moments, worded from what is said at that moment
+    lowered = [_norm(w["w"]) for w in kept_words]
+    word_t = [tmap(w["s"]) for w in kept_words]
+    used_kw = set()
+    for f in tl.get("titles", []):
+        t = f * total
+        if t < ((style["titles"]["duration_s"] + 0.3) if hook_on else 0.3) or t > total - style["cta"]["duration_s"]:
+            continue  # the opening title is the hook; the end belongs to the CTA
+        label, at = None, None
+        for idx, w in enumerate(kept_words):  # a script keyword spoken within ~3 s
+            if word_t[idx] is None or abs(word_t[idx] - t) > 3.0:
+                continue
+            for term in kw_list:
+                parts = term.split()
+                if term not in used_kw and lowered[idx:idx + len(parts)] == [_norm(x) for x in parts]:
+                    label, at = " ".join(x["w"] for x in kept_words[idx:idx + len(parts)]).strip(",.?!"), idx
+                    used_kw.add(term)
+                    break
+            if label:
+                break
+        if not label:  # otherwise the longest word being said right then
+            near = [i for i, x in enumerate(word_t) if x is not None and abs(x - t) < 1.2]
+            if not near:
+                continue
+            at = max(near, key=lambda i: len(_norm(kept_words[i]["w"])))
+            label = kept_words[at]["w"].strip(",.?!")
+        src_t = tinv(t + 1e-3)
+        if src_t is None:
+            continue
+        edl["titles"].append({"id": _id(), "kind": "keyword", "src_t": round(src_t, 3), "dur": 1.4, "text": label, "sub": ""})
+        edl["sfx"].append({"id": _id(), "src_t": round(src_t, 3), "kind": "click"})
+
+
 def build(transcript, style, source_path, script=None, broll_plan=None, cta=None, max_duration=50.0,
           keep_sentence_ids=None, hook=None):
     pace = style["pacing"]
@@ -109,8 +205,11 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
     lo, hi = pace["angle_change_every_s"]
     framings = {f["name"]: f["zoom"] for f in style["camera"]["framings"]}
     pattern = style["camera"]["framing_pattern"]
+    tl = style.get("timeline") if style.get("match") == "timeline" else None
     segments, k = [], 0
-    for isl in islands:
+    if tl and islands:
+        segments = _timeline_segments(islands, pad, tl, framings, pattern)
+    for isl in (islands if not tl else []):
         start_i = 0
         while start_i < len(isl):
             j = start_i
@@ -166,6 +265,8 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
     hook_text = (hook or {}).get("text") or " ".join(w["w"] for w in kept_words[:4]).strip(",.?!")
     hook_sub = (hook or {}).get("sub", "")
     titles_on = tstyle.get("enabled", True)
+    if tl:  # the reference decides whether the video opens on a big title
+        titles_on = titles_on and any(f < 0.12 for f in tl.get("titles", [])) or (titles_on and not tl.get("titles"))
     if titles_on:
         edl["titles"].append({"id": _id(), "kind": "hook", "src_t": first_src, "dur": tstyle["duration_s"],
                               "text": hook_text, "sub": hook_sub})
@@ -181,6 +282,16 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
 
     tmap = make_src_to_tl(edl)
     tinv = make_tl_to_src(edl)
+    if tl:
+        kw = [k.lower() for k in ((script or {}).get("keywords") or [])] or NICHE_TERMS
+        if tstyle.get("enabled", True):
+            _place_on_timeline(edl, tl, total, broll_plan, style, tmap, tinv, kept_words, kw, titles_on)
+        else:
+            _place_on_timeline(edl, {**tl, "titles": []}, total, broll_plan, style, tmap, tinv, kept_words, kw, titles_on)
+        broll_plan = []  # placed
+        titles_on_kw = False
+    else:
+        titles_on_kw = titles_on
     # B-roll first (it is the priority visual layer)
     bst = style["broll"]
     gap_lo, gap_hi = bst["gap_s"]
@@ -230,7 +341,7 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
     kw_list = [k.lower() for k in ((script or {}).get("keywords") or [])] or NICHE_TERMS
     used = set()
     lowered = [_norm(w["w"]) for w in kept_words]
-    for idx, w in enumerate(kept_words if titles_on else []):
+    for idx, w in enumerate(kept_words if titles_on_kw else []):
         for term in kw_list:
             parts = term.split()
             if lowered[idx:idx + len(parts)] == [_norm(p) for p in parts] and term not in used:

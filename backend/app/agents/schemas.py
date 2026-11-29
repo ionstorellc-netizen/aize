@@ -81,6 +81,7 @@ class BrollPick(BaseModel):
     queries: list[str]
     label: str = Field(description="2-4 word on-screen label for a typographic graphic if no footage fits")
     prefer_graphic: bool
+    library_asset_ids: list[int] = Field(default_factory=list, description="ids of the user's own clips that fit (may be empty)")
 
 
 class BrollPlan(BaseModel):
@@ -108,3 +109,22 @@ class VisionQC(BaseModel):
     watermark_notes: str
     visual_quality_ok: bool
     visual_notes: str
+
+
+class ClipDescription(BaseModel):
+    description: str = Field(description="One sentence: what the clip shows (place, objects, action)")
+    tags: list[str] = Field(description="5-10 lowercase search tags")
+
+
+class ComplianceIssue(BaseModel):
+    severity: Literal["block", "warn", "info"]
+    platforms: list[Literal["TikTok", "Instagram", "Facebook", "YouTube"]]
+    category: str = Field(description="e.g. misleading claims, financial claims, copyright/trademark, watermark, engagement bait, dangerous, adult, hate, privacy, AI disclosure")
+    where: str = Field(description="the quoted words, or 'frame at Xs'")
+    why: str
+    fix: str
+
+
+class ComplianceReview(BaseModel):
+    issues: list[ComplianceIssue]
+    summary: str

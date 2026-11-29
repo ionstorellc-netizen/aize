@@ -15,7 +15,7 @@ from .. import styles as S
 from ..providers import claude, heygen, youtube
 from ..engine import transcribe as T, edl as E, render as R
 from ..util import StageError, write_json, has_non_roman
-from . import research, content, broll, qc
+from . import research, content, broll, qc, compliance
 from .schemas import CutChoice, SubtitleFix
 
 STAGES = [
@@ -25,12 +25,13 @@ STAGES = [
     ("script_generation", "Script generation"),
     ("script_approval", "Script approval"),
     ("avatar_generation", "Avatar generation"),
-    ("style_choice", "Choose editing reference"),
+    ("style_choice", "Choose editing reference + B-roll"),
     ("broll_selection", "B-roll selection"),
     ("video_editing", "Video editing"),
     ("subtitle_generation", "Subtitle generation"),
     ("audio_mixing", "Audio mixing + master render"),
     ("quality_control", "Quality control"),
+    ("compliance_check", "Copyright + platform guidelines"),
     ("export", "Export"),
 ]
 STAGE_NAMES = [s for s, _ in STAGES]
@@ -222,23 +223,33 @@ def project_style(ctx_or_pid):
     return S.profile(ctx.data().get("style_id") or S.default_style_id())
 
 
+BROLL_SOURCES = {"stock": "free stock (Pexels/Pixabay)", "mine": "my own clips", "mix": "my clips + stock"}
+
+
 def st_style_choice(ctx):
     d = ctx.data()
+    prefs = get_setting("preferences")
+    ask = prefs.get("ask_style_each_video", True)
     sid = d.get("style_id")
     if sid:
         m = S.get_meta(sid)
-        if m and m["status"] == "ready":
-            return f"Editing like: {m['name']}", {"style_id": sid, "name": m["name"]}
-        ctx.update(style_id=None)
+        if not m or m["status"] != "ready":
+            sid = None
+            ctx.update(style_id=None)
     ready = S.ready_styles()
-    prefs = get_setting("preferences")
-    if len(ready) <= 1 or not prefs.get("ask_style_each_video", True):
+    if not sid and (len(ready) <= 1 or not ask):
         sid = S.default_style_id()
-        m = S.get_meta(sid)
         ctx.update(style_id=sid)
-        return f"Editing like: {m['name']} (default)", {"style_id": sid, "name": m["name"]}
-    raise NeedsApproval("Which editing reference should this video copy? Pick one below.",
-                        {"choices": [m["id"] for m in ready], "default": S.default_style_id()})
+    src = d.get("broll_source")
+    if src not in BROLL_SOURCES and not ask:
+        src = prefs.get("broll_source_default", "mix")
+        ctx.update(broll_source=src)
+    if not sid or src not in BROLL_SOURCES:
+        raise NeedsApproval("Choose the editing reference to copy and where the B-roll should come from.",
+                            {"choices": [m["id"] for m in ready], "default": S.default_style_id(),
+                             "broll_source": src, "style_id": sid})
+    m = S.get_meta(sid)
+    return f"Editing like: {m['name']} · B-roll from {BROLL_SOURCES[src]}", {"style_id": sid, "name": m["name"], "broll_source": src}
 
 
 def _transcript(ctx):
@@ -248,10 +259,13 @@ def _transcript(ctx):
 def st_broll(ctx):
     style = project_style(ctx)
     sc = approved_script(ctx)
-    items = broll.plan(_transcript(ctx), ctx.dir, style, script=sc[1] if sc else None, project_id=ctx.pid, log=ctx.log)
+    src = ctx.data().get("broll_source") or get_setting("preferences").get("broll_source_default", "mix")
+    items = broll.plan(_transcript(ctx), ctx.dir, style, script=sc[1] if sc else None, project_id=ctx.pid, log=ctx.log,
+                       source=src)
     write_json(ctx.dir / "broll_plan.json", items)
     return f"{len(items)} B-roll picks", {"count": len(items), "sources": {k: sum(1 for i in items if i["source"] == k)
-                                                                          for k in ("library", "pexels", "pixabay", "generated")}}
+                                                                          for k in ("library", "pexels", "pixabay", "generated")},
+                                      "broll_source": src}
 
 
 def st_edit(ctx):
@@ -365,6 +379,21 @@ def st_qc(ctx):
     return f"QC {'passed' if rep['passed'] else 'overridden'}: {n}/{len(rep['checks'])} checks pass", rep
 
 
+def st_compliance(ctx):
+    d = ctx.data()
+    edl = d["edl"]
+    sc = approved_script(ctx)
+    rep = compliance.run(ctx.dir / "master.mp4", edl, ctx.project().avatar_mode, ctx.dir, ctx.pid,
+                         script=sc[1] if sc else None)
+    write_json(ctx.dir / "compliance.json", rep)
+    if not rep["passed"] and not d.get("compliance_override"):
+        raise NeedsApproval("Copyright / guideline check found problems: " + "; ".join(rep["blocking"][:4]) +
+                            ". Fix them (see the suggested fixes) and re-render, or approve to export anyway.", rep)
+    warn = sum(1 for c in rep["checks"] if c["status"] in ("warn", "manual"))
+    return (f"{'Passed' if rep['passed'] else 'Overridden'}: " + ", ".join(f"{k} {v}" for k, v in rep["platforms"].items())
+            + (f" · {warn} thing(s) to review" if warn else "")), rep
+
+
 def st_export(ctx):
     prefs = get_setting("preferences")
     d = ctx.data()
@@ -392,7 +421,8 @@ HANDLERS = {"research": st_research, "competitor_analysis": st_competitors, "top
             "script_generation": st_script, "script_approval": st_script_approval, "avatar_generation": st_avatar,
             "style_choice": st_style_choice,
             "broll_selection": st_broll, "video_editing": st_edit, "subtitle_generation": st_subtitles,
-            "audio_mixing": st_audio_render, "quality_control": st_qc, "export": st_export}
+            "audio_mixing": st_audio_render, "quality_control": st_qc, "compliance_check": st_compliance,
+            "export": st_export}
 
 
 # ------------------------------------------------------------------ pipeline
@@ -413,7 +443,29 @@ def _set_project(pid, **kw):
         s.commit()
 
 
+def _ensure_stages(pid):
+    """Projects made before a stage was added get it now: skipped when the work after it is already done,
+    pending otherwise. Orders are renumbered to the current stage list."""
+    with SessionLocal() as s:
+        rows = {st.name: st for st in s.query(Stage).filter_by(project_id=pid)}
+        if set(rows) == set(STAGE_NAMES):
+            return
+        for i, name in enumerate(STAGE_NAMES):
+            if name in rows:
+                continue
+            nxt = next((rows[n] for n in STAGE_NAMES[i + 1:] if n in rows), None)
+            done = nxt is not None and nxt.status in ("completed", "skipped", "processing")
+            st = Stage(project_id=pid, name=name, order=i, status="skipped" if done else "pending",
+                       message="added after this video was made" if done else "")
+            s.add(st)
+            rows[name] = st
+        for i, name in enumerate(STAGE_NAMES):
+            rows[name].order = i
+        s.commit()
+
+
 def run_pipeline(pid, job_id=None):
+    _ensure_stages(pid)
     ctx = Ctx(pid, job_id)
     _set_project(pid, status="running")
     with SessionLocal() as s:
@@ -496,6 +548,8 @@ def _execute(job_id, kind, pid, payload):
         if pid:
             Ctx(pid).update(script_id=sid)
         _job_log(job_id, f"script #{sid} created")
+    elif kind == "describe_asset":
+        describe_asset(payload["asset_id"], log=lambda m_: _job_log(job_id, m_))
     elif kind == "analyze_style":
         analyze_style(payload["style_id"], log=lambda m_: _job_log(job_id, m_))
     elif kind == "preview":
@@ -506,6 +560,39 @@ def _execute(job_id, kind, pid, payload):
         ctx.update(preview_rendered_at=time.time())
     else:
         raise StageError(f"unknown job kind {kind}")
+
+
+def describe_asset(aid, log=print):
+    """Let Claude look at one of the user's own clips and write what it shows (used to match clips to sentences)."""
+    from .schemas import ClipDescription
+    from ..util import ffmpeg as ff
+    with SessionLocal() as s:
+        a = s.get(Asset, aid)
+        if not a or not claude.configured():
+            return
+        path, kind, dur = Path(a.path), a.kind, a.duration or 0
+    frames = []
+    tmp = PROJECTS_DIR.parent / "library" / ".thumbs"
+    tmp.mkdir(parents=True, exist_ok=True)
+    if kind == "image":
+        out = tmp / f"{aid}_0.jpg"
+        ff("-i", str(path), "-vf", "scale=512:-2", str(out))
+        frames.append(out)
+    else:
+        for i, frac in enumerate((0.2, 0.5, 0.8)):
+            out = tmp / f"{aid}_{i}.jpg"
+            ff("-ss", f"{max(0.0, dur * frac):.2f}", "-i", str(path), "-frames:v", "1", "-vf", "scale=512:-2", str(out))
+            frames.append(out)
+    content = [claude.image_block(f) for f in frames] + [{"type": "text", "text": "Describe this B-roll clip."}]
+    res = claude.structured("You catalogue B-roll footage for an e-commerce video editor. Describe what is visible "
+                            "(place, products, people, action) plainly; tags are short search words.", content,
+                            ClipDescription, purpose="describe_clip", effort="low")
+    with SessionLocal() as s:
+        a = s.get(Asset, aid)
+        a.meta = {**(a.meta or {}), "description": res.description}
+        a.tags = sorted({*(a.tags or []), *[t.strip().lower() for t in res.tags if t.strip()]})
+        s.commit()
+    log(f"Described clip #{aid}: {res.description}")
 
 
 def analyze_style(sid, log=print):
@@ -578,6 +665,16 @@ def start_workers():
         for st in s.query(Stage).filter_by(status="processing"):
             st.status = "pending"
         s.commit()
+    # references analysed before timeline matching existed are measured again once (needs Claude vision)
+    try:
+        if claude.configured():
+            for m_ in S.list_all():
+                if not m_["builtin"] and m_["status"] == "ready" and not m_["profile"].get("timeline") \
+                        and not (S._read(m_["id"]) or {}).get("_timeline_upgrade_queued"):
+                    S.update(m_["id"], _timeline_upgrade_queued=True, _status="queued", _progress="Re-measuring for exact matching")
+                    enqueue("analyze_style", style_id=m_["id"])
+    except Exception as e:  # never block start-up
+        print("reference upgrade skipped:", e)
     stop = threading.Event()
     for i in range(WORKER_THREADS):
         threading.Thread(target=worker_loop, args=(stop,), daemon=True, name=f"worker-{i}").start()

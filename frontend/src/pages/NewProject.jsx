@@ -9,7 +9,7 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
   const styles = useApi('/styles')
   const heygenOk = integ.data?.find(i => i.key === 'heygen')?.state === 'connected'
   const [f, setF] = useState({ title: '', topic: '', category: 'Amazon', avatar_mode: heygenOk ? 'heygen' : 'own_recording',
-    idea_id: '', script_id: '', research_run_id: '', style_id: '', ...preset })
+    idea_id: '', script_id: '', research_run_id: '', style_id: '', broll_source: '', ...preset })
   const [file, setFile] = useState(null)
   const [busy, setBusy] = useState(false)
   const set = (k, v) => setF(x => ({ ...x, [k]: v }))
@@ -17,7 +17,7 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
     setBusy(true)
     try {
       const body = { ...f, idea_id: f.idea_id ? +f.idea_id : null, script_id: f.script_id ? +f.script_id : null,
-        research_run_id: f.research_run_id ? +f.research_run_id : null, style_id: f.style_id || null, title: f.title || f.topic || 'Untitled video', auto_start: !file }
+        research_run_id: f.research_run_id ? +f.research_run_id : null, style_id: f.style_id || null, broll_source: f.broll_source || null, title: f.title || f.topic || 'Untitled video', auto_start: !file }
       const { id } = await act(() => api('/projects', { method: 'POST', body }), 'Project created')
       if (file) {
         const fd = new FormData(); fd.append('file', file)
@@ -45,8 +45,12 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
     </div>
     <div className="field"><label>Research run (optional)</label><select value={f.research_run_id} onChange={e => set('research_run_id', e.target.value)}>
       <option value="">— run research automatically if YouTube is connected</option>{(runs.data || []).filter(r => r.status === 'done').map(r => <option key={r.id} value={r.id}>#{r.id} {r.query || r.categories.join(', ')}</option>)}</select></div>
+    <div className="grid g2">
     <div className="field"><label>Editing reference</label><select value={f.style_id} onChange={e => set('style_id', e.target.value)}>
       <option value="">Ask me before editing</option>{(styles.data || []).filter(s => s.status === 'ready').map(s => <option key={s.id} value={s.id}>{s.name}{s.is_default ? ' (default)' : ''}</option>)}</select></div>
+    <div className="field"><label>B-roll from</label><select value={f.broll_source} onChange={e => set('broll_source', e.target.value)}>
+      <option value="">Ask me before editing</option><option value="mix">My clips + stock</option><option value="mine">Only my clips</option><option value="stock">Only stock (Pexels / Pixabay)</option></select></div>
+    </div>
     {f.avatar_mode === 'own_recording' && <div className="field"><label>Recording (optional now, you can upload later)</label>
       <input type="file" accept="video/*" onChange={e => setFile(e.target.files[0])} /></div>}
     <div className="row" style={{ justifyContent: 'flex-end', marginTop: 8 }}>

@@ -6,6 +6,7 @@ const setp = (o, p, v) => { const ks = p.split('.'); let x = o; ks.slice(0, -1).
 const FONTS = ['Playfair Display', 'Instrument Serif', 'Inter Black', 'Inter ExtraBold', 'Inter Medium', 'Poppins ExtraBold', 'Poppins SemiBold', 'Anton', 'Bebas Neue']
 
 const FIELDS = [
+  ['Matching', [['match', 'Follow the reference timeline (B-roll, titles, re-frames at the same moments)', 'match'], ['broll.card_motion', 'Card entry motion', 'sel:cut,pop_in,slide_in'], ['broll.full_motion', 'Full-screen B-roll motion', 'sel:static,slow_zoom']]],
   ['Pacing', [['pacing.remove_pauses_longer_than', 'Remove pauses longer than (s)', 'n'], ['pacing.keep_padding', 'Breath padding kept (s)', 'n'], ['pacing.angle_change_every_s', 'Re-frame every (min,max s)', 'arr']]],
   ['Camera', [['camera.framing_pattern', 'Framing pattern', 'arr'], ['camera.framings', 'Framings (JSON)', 'json']]],
   ['Subtitles', [['subtitles.enabled', 'Show captions', 'b'], ['fonts.subtitle', 'Caption font', 'font'], ['subtitles.font_size', 'Font size', 'n'], ['subtitles.max_words_per_line', 'Max words per caption', 'n'], ['subtitles.max_chars_per_line', 'Max characters', 'n'], ['subtitles.position_y_ratio', 'Vertical position (0 top – 1 bottom)', 'n'],
@@ -53,6 +54,8 @@ function Editor({ id, onClose, onSaved }) {
         {fs.map(([p, l, t]) => { const v = get(s, p); return <div className="field" key={p}><label>{l}</label>
           {t === 'n' ? <input type="number" step="any" value={v ?? ''} onChange={e => upd(p, +e.target.value)} /> :
             t === 'b' ? <input type="checkbox" style={{ width: 'auto' }} checked={v ?? true} onChange={e => upd(p, e.target.checked)} /> :
+              t === 'match' ? <input type="checkbox" style={{ width: 'auto' }} disabled={!s.timeline} checked={v === 'timeline'} onChange={e => upd(p, e.target.checked ? 'timeline' : 'rules')} /> :
+              t.startsWith('sel:') ? <select value={v || ''} onChange={e => upd(p, e.target.value)}>{t.slice(4).split(',').map(o => <option key={o}>{o}</option>)}</select> :
               t === 'font' ? <select value={v || ''} onChange={e => upd(p, e.target.value)}>{FONTS.map(f => <option key={f}>{f}</option>)}</select> :
                 t === 'c' ? <div className="row"><input type="color" style={{ width: 44, padding: 2 }} value={v || '#000000'} onChange={e => upd(p, e.target.value)} /><input value={v || ''} onChange={e => upd(p, e.target.value)} style={{ width: 110 }} /></div> :
                   t === 'arr' ? <input value={(v || []).join(', ')} onChange={e => upd(p, e.target.value.split(',').map(x => isNaN(+x) || x.trim() === '' ? x.trim() : +x))} /> :

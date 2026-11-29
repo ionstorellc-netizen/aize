@@ -420,6 +420,7 @@ def _apply_vision(prof, vis: StyleVision, step, measured):
         s["max_words_per_line"] = int(_clamp(c.words_per_line, 1, 8))
         s["max_chars_per_line"] = int(_clamp(c.words_per_line * 6 + 4, 8, 40))
         s["position_y_ratio"] = round(_clamp(c.position_y_ratio, 0.15, 0.9), 2)
+        s["position_anchor"] = "center"  # the vision read gives the caption's centre
         s["font_size"] = SIZE_PX[c.size] + (8 if c.font in ("Anton", "Bebas Neue") else 0)
         s["text_color"] = _hex(c.text_color, s["text_color"])
         s["mode"] = "phrase_with_word_highlight" if c.highlight_mode == "active_word_color" else "phrase"

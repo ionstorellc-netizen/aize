@@ -4,7 +4,7 @@ from pathlib import Path
 
 from ..config import FFMPEG
 from ..providers import claude
-from ..util import probe, loudness, run, has_non_roman, ffmpeg
+from ..util import probe, loudness, run, has_non_roman, ffmpeg, StageError
 from ..engine.edl import resolved
 from .schemas import VisionQC
 
@@ -88,6 +88,7 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
     else:
         checks.append(_check("Lip synchronisation", "manual", "AI avatar output: watch the preview to confirm lip sync"))
     # vision (Claude)
+    vq = None
     if claude.configured() and reference_frame and Path(reference_frame).exists():
         frames = []
         for i, t in enumerate([dur * 0.15, dur * 0.45, dur * 0.75]):
@@ -98,13 +99,19 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
                    claude.image_block(reference_frame)] + [claude.image_block(f) for f in frames] + [
                   {"type": "text", "text": "Is the main presenter in images 2-4 the same person as image 1 (ignore B-roll/graphics frames)? "
                                            "Is any third-party watermark/logo/creator handle visible? Is visual quality acceptable (sharp, well exposed, nothing broken)?"}]
-        vq = claude.structured("You are a strict video quality-control reviewer.", content, VisionQC,
-                               project_id=project_id, purpose="qc_vision", effort="low")
+        try:
+            vq = claude.structured("You are a strict video quality-control reviewer.", content, VisionQC,
+                                   project_id=project_id, purpose="qc_vision", effort="low")
+        except StageError as e:
+            vq = None
+            checks.append(_check("Avatar identity consistency", "manual", f"automatic check unavailable ({e}); watch the preview"))
+            checks.append(_check("Visual quality", "manual", "review the preview"))
+    if claude.configured() and reference_frame and Path(reference_frame).exists() and vq is not None:
         checks.append(_check("Avatar identity consistency", "pass" if vq.same_person_as_reference else "fail",
                              vq.identity_notes, critical=True))
         checks.append(_check("Watermarks (visual)", "fail" if vq.visible_third_party_watermark else "pass", vq.watermark_notes, critical=True))
         checks.append(_check("Visual quality", "pass" if vq.visual_quality_ok else "warn", vq.visual_notes))
-    else:
+    elif not (claude.configured() and reference_frame and Path(reference_frame).exists()):
         checks.append(_check("Avatar identity consistency", "manual",
                              "own recording of the configured presenter" if avatar_mode == "own_recording"
                              else "configure Claude for an automatic vision check, or confirm manually"))

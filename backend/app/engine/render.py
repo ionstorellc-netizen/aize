@@ -7,6 +7,7 @@ from pathlib import Path
 from ..config import FONTS_DIR, FFMPEG
 from ..util import ffmpeg, run, probe, ass_color, StageError
 from . import graphics, sfx
+from .face import detect as detect_face, crop_y
 from .edl import resolved
 
 
@@ -59,9 +60,28 @@ def _ts(t):
     return f"{h}:{m:02d}:{s:05.2f}"
 
 
-def write_ass(res, style, path, W=1080, H=1920):
+# platform UI (caption text, buttons) covers roughly the bottom 18% of a 9:16 video on TikTok / Reels / Shorts
+SAFE_BOTTOM = 0.82
+
+
+def caption_bottom(style, face, zooms, H=1920):
+    """Bottom edge (0-1) of the caption block: the style's position, moved down until the caption clears the
+    presenter's chin in every framing used, but never into the platform UI zone."""
+    sub = style["subtitles"]
+    lines = 2 if sub.get("max_chars_per_line", 22) > 26 else 1
+    block = (sub["font_size"] * 1.3 * lines + (28 if sub.get("box", True) else 8)) / H
+    pos = sub["position_y_ratio"]
+    bottom = pos + block / 2 if sub.get("position_anchor") == "center" else pos
+    if face:
+        from .face import chin_on_screen
+        chin = max(chin_on_screen(face, z, H) for z in (zooms or [1.0]))
+        bottom = max(bottom, chin + 0.025 + block)
+    return min(bottom, SAFE_BOTTOM)
+
+
+def write_ass(res, style, path, W=1080, H=1920, bottom=None):
     sub, pal = style["subtitles"], style["palette"]
-    margin_v = int(H * (1 - sub["position_y_ratio"]))
+    margin_v = int(H * (1 - (bottom if bottom is not None else sub["position_y_ratio"])))
     font_name = style.get("fonts", {}).get("subtitle") or "Playfair Display"
     if font_name in ("Playfair Display", "Playfair Display SemiBold"):
         font_name = "Playfair Display"
@@ -157,6 +177,9 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
         raise StageError("The edit has no shots. Add at least one scene in the timeline.")
     src = edl["source"]
     xenc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-pix_fmt", "yuv420p", "-g", str(fps)]
+    face = detect_face(src, workdir)
+    log("Face " + (f"found at {face['top']:.2f}-{face['bottom']:.2f} of the height" if face.get("detected")
+                   else "position assumed (install opencv-python-headless for detection)"))
 
     # ---- A: cut + reframe each shot
     log(f"Cutting {len(edl['segments'])} shots")
@@ -165,7 +188,7 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
         for i, s in enumerate(edl["segments"]):
             z = max(1.0, float(s.get("zoom", 1.0)))
             cw, ch = int(W / z) // 2 * 2, int(H / z) // 2 * 2
-            x, y = (W - cw) // 2, int((H - ch) * 0.35)
+            x, y = (W - cw) // 2, crop_y(face, z, H, ch)
             d = s["src_out"] - s["src_in"]
             vf = f"crop={cw}:{ch}:{x}:{y},scale={W}:{H}:flags=lanczos,setsar=1,fps={fps}"
             af = f"afade=t=in:d=0.012,afade=t=out:st={max(0, d - 0.015):.3f}:d=0.015"
@@ -237,7 +260,10 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
         cur = f"vb{i}"
 
     # subtitles
-    ass = write_ass(res, style, tmp / "subs.ass", W, H)
+    zooms = sorted({max(1.0, float(s.get("zoom", 1.0))) for s in edl["segments"]})
+    cap_bottom = caption_bottom(style, face, zooms, H)
+    log(f"Captions placed with their bottom at {cap_bottom:.2f} of the height (clear of the face)")
+    ass = write_ass(res, style, tmp / "subs.ass", W, H, bottom=cap_bottom)
     fc.append(f"[{cur}]subtitles=filename='{ass}':fontsdir='{FONTS_DIR}'[vs]")
     cur = "vs"
 

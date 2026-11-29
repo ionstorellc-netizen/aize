@@ -223,7 +223,8 @@ def st_avatar(ctx):
     tr = T.transcribe(norm, ctx.dir, roman=lang == "roman_urdu", prompt=prefs.get("whisper_prompt"),
                       language="en" if lang == "english" else None)
     write_json(ctx.dir / "transcript.json", tr)
-    return f"Avatar video ready ({tr['duration']:.1f}s, {len(tr['words'])} words transcribed)", {
+    what = "Avatar video ready" if p.avatar_mode == "heygen" else "Your recording is ready (no avatar used)"
+    return f"{what} ({tr['duration']:.1f}s, {len(tr['words'])} words transcribed)", {
         "avatar_path": str(norm), "transcript_path": str(ctx.dir / "transcript.json"), "words": len(tr["words"])}
 
 

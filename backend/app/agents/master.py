@@ -216,7 +216,7 @@ def st_avatar(ctx):
             src = a.path
         raw = Path(src)
     norm = ctx.dir / "avatar.mp4"
-    ctx.log("Normalising avatar video to 1080x1920 / 30 fps")
+    ctx.log("Preparing the video (1080x1920, 30 fps)")
     R.normalize_source(raw, norm)
     lang = video_language()
     ctx.log(f"Transcribing (word timestamps, {'English' if lang == 'english' else 'Roman script'})")
@@ -287,9 +287,10 @@ def st_edit(ctx):
     plan_items = json.loads((ctx.dir / "broll_plan.json").read_text()) if (ctx.dir / "broll_plan.json").exists() else []
     max_d = prefs["default_duration_s"][1]
     keep = None
+    own = ctx.project().avatar_mode == "own_recording"  # your own video: nothing cut out; everything else follows the reference
     sents = E.sentences(E.remove_stutters(tr["words"]))
     talk = sum(s["e"] - s["s"] + 0.1 for s in sents)
-    if talk > max_d and claude.configured():
+    if talk > max_d and claude.configured() and not own:
         ctx.log(f"Talk is {talk:.0f}s; asking the editor model which sentences to keep for <= {max_d}s")
         res = claude.structured(
             "You are a short-form video editor. Choose which sentences to keep so the cut is coherent, keeps the hook "
@@ -305,12 +306,17 @@ def st_edit(ctx):
     if not cta["text"]:
         cta = ctx.data().get("cta") or {}
     edl = E.build(tr, style, ctx.dir / "avatar.mp4", script=sdata, broll_plan=plan_items, cta=cta,
-                  max_duration=max_d, keep_sentence_ids=keep, hook=hook)
+                  max_duration=max_d, keep_sentence_ids=keep, hook=hook, as_recorded=own)
+    if own:
+        ctx.log("Using your whole video with no cuts or trims; zooms, B-roll, titles and subtitles follow the reference")
     low = [w["w"] for w in tr["words"] if w.get("p", 1) < 0.25]
     edl["_low_confidence_words"] = low[:40]
     edl["style_id"] = style.get("_style_id")
     ctx.update(edl=edl)
     write_json(ctx.dir / "edl.json", edl)
+    if own:
+        return (f"Kept your whole video, no cuts ({E.timeline_duration(edl):.1f}s, {len(edl['segments'])} shots), added {len(edl['broll'])} B-roll, "
+                f"{len(edl['titles'])} titles"), {"duration": E.timeline_duration(edl), "dropped": []}
     return (f"Edit built: {E.timeline_duration(edl):.1f}s, {len(edl['segments'])} shots, {len(edl['broll'])} B-roll, "
             f"{len(edl['titles'])} titles"), {"duration": E.timeline_duration(edl), "dropped": edl["dropped_sentences"]}
 

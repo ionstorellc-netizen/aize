@@ -183,11 +183,13 @@ def _place_on_timeline(edl, tl, total, broll_plan, style, tmap, tinv, kept_words
 
 
 def build(transcript, style, source_path, script=None, broll_plan=None, cta=None, max_duration=50.0,
-          keep_sentence_ids=None, hook=None):
+          keep_sentence_ids=None, hook=None, as_recorded=False):
+    """as_recorded: your own video is used exactly as filmed (no cuts, pause removal, trims or zooms);
+    only B-roll, titles and subtitles go on top."""
     pace = style["pacing"]
-    words = remove_stutters(transcript["words"])
+    words = transcript["words"] if as_recorded else remove_stutters(transcript["words"])
     sents = sentences(words)
-    kept = trim_redundant(sents, max_duration - 0.5, keep_sentence_ids)
+    kept = sents if as_recorded else trim_redundant(sents, max_duration - 0.5, keep_sentence_ids)
     kept_words = [w for s in kept for w in s["words"]]
 
     # 1) speech islands -> jump cuts
@@ -207,6 +209,9 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
     pattern = style["camera"]["framing_pattern"]
     tl = style.get("timeline") if style.get("match") == "timeline" else None
     segments, k = [], 0
+    end = float(transcript.get("duration") or (kept_words[-1]["e"] + 0.5 if kept_words else 0))
+    if as_recorded:  # one continuous take: shots (zooms/reframes) follow the reference, but nothing is cut out
+        islands = [kept_words] if kept_words else []
     if tl and islands:
         segments = _timeline_segments(islands, pad, tl, framings, pattern)
     for isl in (islands if not tl else []):
@@ -229,6 +234,13 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
                              "framing": name, "zoom": framings[name], "push": True, "transition": "cut"})
             k += 1
             start_i = j + 1
+    if as_recorded:
+        if not segments:
+            segments = [{"id": _id(), "src_in": 0.0, "src_out": round(end, 3), "framing": "as_recorded", "zoom": 1.0,
+                         "push": False, "transition": "cut"}]
+        segments[0]["src_in"], segments[-1]["src_out"] = 0.0, round(max(end, segments[-1]["src_out"]), 3)
+        for a, b in zip(segments, segments[1:]):  # no gaps: every moment of the recording stays in
+            b["src_in"] = a["src_out"]
     # avoid overlaps between consecutive islands
     for a, b in zip(segments, segments[1:]):
         if b["src_in"] < a["src_out"]:

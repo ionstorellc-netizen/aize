@@ -415,7 +415,13 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
     # ---- C: audio mix
     au = edl["audio"]
     if au.get("original"):  # own recording: the sound stays exactly as recorded (no loudness change, music or effects)
-        fc.append(f"[0:a]aresample=48000,atrim=duration={total:.3f}[aout]")
+        if len(edl["segments"]) and all(abs(a["src_out"] - b["src_in"]) < 1e-3 for a, b in zip(edl["segments"], edl["segments"][1:])) \
+                and edl["segments"][0]["src_in"] == 0:  # one continuous take: use the recording's own audio track
+            inputs += ["-i", str(src)]
+            fc.append(f"[{n}:a]atrim=duration={total:.3f},asetpts=PTS-STARTPTS,aresample=48000[aout]")
+            n += 1
+        else:
+            fc.append(f"[0:a]aresample=48000,atrim=duration={total:.3f}[aout]")
         log("Keeping your original sound (no music, effects or volume changes)")
     else:
         _mix_audio(fc, inputs, n, base, au, res, cta, total, music_path, sfx_paths)

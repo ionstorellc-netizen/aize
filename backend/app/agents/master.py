@@ -315,13 +315,65 @@ def st_edit(ctx):
             f"{len(edl['titles'])} titles"), {"duration": E.timeline_duration(edl), "dropped": edl["dropped_sentences"]}
 
 
+SUB_LANGS = ("english", "roman_urdu", "none")
+SUB_NAMES = {"english": "English", "roman_urdu": "Roman Urdu"}
+
+
+def _translate_subs(ctx, subs, target):
+    """Translate caption phrases to the chosen language, keeping each phrase on the same spoken words' timing."""
+    payload = [{"id": i, "text": " ".join(w["w"] for w in ph["words"])} for i, ph in enumerate(subs)]
+    rule = ("natural, simple English" if target == "english" else
+            "natural Roman Urdu (Urdu written in Latin letters, e.g. 'zaroori', 'chahte hain'); keep English "
+            "e-commerce terms such as FBA, FNSKU, Seller Central in English")
+    res = claude.structured(
+        f"Translate each spoken caption phrase into {rule}. Keep it short and faithful to what was said, Latin script "
+        "only, light punctuation. Return every phrase id with its translated words as a list.",
+        json.dumps({"phrases": payload}, ensure_ascii=False), SubtitleFix,
+        project_id=ctx.pid, purpose="subtitle_translate", effort="low")
+    tr = {f.id: [x for x in f.words if x.strip()] for f in res.phrases}
+    done = 0
+    for i, ph in enumerate(subs):
+        new, old = tr.get(i), ph["words"]
+        if not new or any(has_non_roman(x) for x in new):
+            continue
+        out, n, k = [], len(old), len(new)
+        for j, wtxt in enumerate(new):  # spread the new words over the original words' time slots
+            a, b = j * n / k, (j + 1) * n / k
+            ia, ib = min(n - 1, int(a)), min(n - 1, max(int(a), int(b - 1e-9)))
+            sa = old[ia]["s"] + (old[ia]["e"] - old[ia]["s"]) * (a - int(a))
+            eb = old[ib]["s"] + (old[ib]["e"] - old[ib]["s"]) * max(0.0, min(1.0, b - ib))
+            out.append({"w": wtxt, "s": round(sa, 3), "e": round(max(eb, sa + 0.05), 3)})
+        ph["words"] = out
+        done += 1
+    ctx.log(f"Translated {done} of {len(subs)} caption phrases to {SUB_NAMES[target]}")
+
+
 def st_subtitles(ctx):
-    edl = ctx.data()["edl"]
+    d = ctx.data()
+    lang = d.get("subtitle_lang")
+    if lang not in SUB_LANGS:
+        raise NeedsApproval("Choose the subtitles for this video: English, Roman Urdu, or no subtitles.",
+                            {"ask": "subtitle_lang", "spoken": video_language()})
+    edl = d["edl"]
+    if lang == "none":
+        edl["subtitles_off"] = True
+        ctx.update(edl=edl)
+        write_json(ctx.dir / "edl.json", edl)
+        return "No subtitles (your choice)", {"captions": 0, "lang": "none"}
+    edl["subtitles_off"] = False
     subs = edl["subtitles"]
     polished = False
-    english = video_language() == "english"
-    lang_name = "English" if english else "Roman Urdu"
-    if claude.configured() and subs:
+    english = lang == "english"
+    lang_name = SUB_NAMES[lang]
+    spoken = "english" if video_language() == "english" else "roman_urdu"
+    translated = False
+    if lang != spoken and subs:
+        if not claude.configured():
+            raise StageError(f"Turning your words into {lang_name} subtitles needs Claude (add the key in Integrations), "
+                             "or choose the language you speak in.")
+        _translate_subs(ctx, subs, lang)
+        translated = True
+    if claude.configured() and subs and not translated:
         sc = approved_script(ctx)
         ref = sc[1].get("spoken_full", "") if sc else ""
         payload = [{"id": i, "words": [w["w"] for w in ph["words"]]} for i, ph in enumerate(subs)]
@@ -352,7 +404,8 @@ def st_subtitles(ctx):
     write_json(ctx.dir / "edl.json", edl)
     if bad:
         raise StageError(f"Subtitles contain non-Roman script: {bad[:6]}. Fix them in the Video Editor.")
-    return f"{len(subs)} {lang_name} captions{' (Claude-polished)' if polished else ''}", {"captions": len(subs), "polished": polished}
+    return (f"{len(subs)} {lang_name} captions{' (translated)' if translated else ''}{' (Claude-polished)' if polished else ''}",
+            {"captions": len(subs), "polished": polished, "lang": lang})
 
 
 def _music_path(prefs):
@@ -369,10 +422,16 @@ def st_audio_render(ctx):
     style, prefs = project_style(ctx), get_setting("preferences")
     edl = ctx.data()["edl"]
     out = ctx.dir / "master.mp4"
-    R.render(edl, style, ctx.dir, out, preview=False, music_path=_music_path(prefs), log=ctx.log,
+    own = ctx.project().avatar_mode == "own_recording"
+    edl.setdefault("audio", {})["original"] = own  # your own video keeps its sound exactly as recorded
+    ctx.update(edl=edl)
+    R.render(edl, style, ctx.dir, out, preview=False, music_path=None if own else _music_path(prefs), log=ctx.log,
              crf=prefs["export"].get("crf", 18), preset=prefs["export"].get("preset", "medium"))
     from ..util import loudness
     ld = loudness(out)
+    if own:
+        return "Video rendered with your original sound (no music, effects or volume changes)", {
+            "master": str(out), "srt": str(out.with_suffix(".srt")), "loudness": ld}
     return f"Master rendered: {ld['integrated_lufs']} LUFS, peak {ld['true_peak_db']} dBTP", {
         "master": str(out), "srt": str(out.with_suffix(".srt")), "loudness": ld}
 

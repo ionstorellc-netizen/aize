@@ -620,6 +620,29 @@ def choose_style(pid: int, body: StyleChoice):
     return {"ok": True, "rerun": False}
 
 
+class SubtitleChoice(BaseModel):
+    lang: str  # english | roman_urdu | none
+
+
+@r.post("/projects/{pid}/subtitles")
+def choose_subtitles(pid: int, body: SubtitleChoice):
+    """Answer the subtitle question (English, Roman Urdu or none). Re-does subtitles if they were already made."""
+    if body.lang not in master.SUB_LANGS:
+        raise HTTPException(400, "lang must be english, roman_urdu or none")
+    ctx = master.Ctx(pid)
+    changed = ctx.data().get("subtitle_lang") != body.lang
+    ctx.update(subtitle_lang=body.lang)
+    with SessionLocal() as s:
+        st = s.query(Stage).filter_by(project_id=pid, name="subtitle_generation").first()
+        status = st.status if st else None
+    if status == "requires_approval" or (changed and status in ("completed", "skipped", "failed")):
+        ctx.update(final_approved=False, qc_override=False, compliance_override=False)
+        reset_from(pid, "subtitle_generation")
+        enqueue("pipeline", project_id=pid)
+        return {"ok": True, "rerun": True}
+    return {"ok": True, "rerun": False}
+
+
 @r.post("/projects/{pid}/recording")
 async def upload_recording(pid: int, file: UploadFile = File(...)):
     d = project_dir(pid)

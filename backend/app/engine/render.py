@@ -182,6 +182,51 @@ def _loudnorm_params(path, I, TP):
             f"measured_LRA={d['input_lra']}:measured_thresh={d['input_thresh']}:offset={d['target_offset']}:linear=true")
 
 
+def _mix_audio(fc, inputs, n, base, au, res, cta, total, music_path, sfx_paths):
+    """Voice loudness, music with ducking, sound effects and the limiter (AI-avatar and styled videos)."""
+    ln = _loudnorm_params(base, au.get("voice_lufs", -15), au.get("voice_tp", -3))
+    fc.append(f"[0:a]{ln},aresample=48000,asplit=2[voice][key]")
+    mix = ["[voice]"]
+    if au.get("music") == "library":
+        mpath = au.get("music_path")
+    elif au.get("music") == "generated_pad":
+        mpath = music_path or sfx_paths.get("generated_pad")  # default music from Settings, else generated pad
+    else:
+        mpath = None
+    if mpath and au.get("music") != "none":
+        inputs += ["-stream_loop", "-1", "-i", str(mpath)]
+        fc.append(f"[{n}:a]atrim=duration={total:.3f},aresample=48000,volume={au.get('music_db', -27)}dB,"
+                  f"afade=t=in:d=0.8,afade=t=out:st={max(0, total - 1.5):.3f}:d=1.5[mus]")
+        if au.get("duck", True):
+            fc.append("[mus][key]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350:makeup=1[mduck]")
+            mix.append("[mduck]")
+        else:
+            fc.append("[key]anullsink")
+            mix.append("[mus]")
+        n += 1
+    else:
+        fc.append("[key]anullsink")
+    kinds = {}
+    for e in res["sfx"]:
+        if e["t"] < total - 0.05 and e["kind"] in sfx_paths:
+            kinds.setdefault(e["kind"], []).append(e["t"])
+    if cta:
+        kinds.setdefault("notify", []).append(cta["t"] + 0.1)
+    for kind, times in kinds.items():
+        inputs += ["-i", str(sfx_paths[kind])]
+        labels = [f"s_{kind}_{j}" for j in range(len(times))]
+        fc.append(f"[{n}:a]aresample=48000,volume={au.get('sfx_db', -22)}dB,asplit={len(times)}" + "".join(f"[{l}i]" for l in labels)
+                  if len(times) > 1 else f"[{n}:a]aresample=48000,volume={au.get('sfx_db', -22)}dB[{labels[0]}i]")
+        for l, tt in zip(labels, times):
+            ms = int(max(0, tt - (0.18 if kind == "whoosh" else 0)) * 1000)
+            fc.append(f"[{l}i]adelay={ms}|{ms}[{l}]")
+            mix.append(f"[{l}]")
+        n += 1
+    fc.append(f"{''.join(mix)}amix=inputs={len(mix)}:normalize=0:dropout_transition=0,"
+              f"alimiter=limit=0.89:level=false,afade=t=out:st={max(0, total - 1.0):.3f}:d=1.0,"
+              f"atrim=duration={total:.3f}[aout]")
+
+
 # ------------------------------------------------------------------ render
 
 def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=None, log=print, crf=18, preset="medium"):
@@ -318,9 +363,13 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
     # subtitles
     cap_bottom = caption_bottom(style, face, zooms, H)
     log(f"Captions placed with their bottom at {cap_bottom:.2f} of the height (clear of the face)")
-    ass = write_ass(res, style, tmp / "subs.ass", W, H, bottom=cap_bottom)
-    fc.append(f"[{cur}]subtitles=filename='{ass}':fontsdir='{FONTS_DIR}'[vs]")
-    cur = "vs"
+    ass = None
+    if not edl.get("subtitles_off"):
+        ass = write_ass(res, style, tmp / "subs.ass", W, H, bottom=cap_bottom)
+        fc.append(f"[{cur}]subtitles=filename='{ass}':fontsdir='{FONTS_DIR}'[vs]")
+        cur = "vs"
+    else:
+        log("No subtitles (turned off for this video)")
 
     # titles
     tcfg = style["titles"]
@@ -365,47 +414,11 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
 
     # ---- C: audio mix
     au = edl["audio"]
-    ln = _loudnorm_params(base, au.get("voice_lufs", -15), au.get("voice_tp", -3))
-    fc.append(f"[0:a]{ln},aresample=48000,asplit=2[voice][key]")
-    mix = ["[voice]"]
-    if au.get("music") == "library":
-        mpath = au.get("music_path")
-    elif au.get("music") == "generated_pad":
-        mpath = music_path or sfx_paths.get("generated_pad")  # default music from Settings, else generated pad
+    if au.get("original"):  # own recording: the sound stays exactly as recorded (no loudness change, music or effects)
+        fc.append(f"[0:a]aresample=48000,atrim=duration={total:.3f}[aout]")
+        log("Keeping your original sound (no music, effects or volume changes)")
     else:
-        mpath = None
-    if mpath and au.get("music") != "none":
-        inputs += ["-stream_loop", "-1", "-i", str(mpath)]
-        fc.append(f"[{n}:a]atrim=duration={total:.3f},aresample=48000,volume={au.get('music_db', -27)}dB,"
-                  f"afade=t=in:d=0.8,afade=t=out:st={max(0, total - 1.5):.3f}:d=1.5[mus]")
-        if au.get("duck", True):
-            fc.append("[mus][key]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350:makeup=1[mduck]")
-            mix.append("[mduck]")
-        else:
-            fc.append("[key]anullsink")
-            mix.append("[mus]")
-        n += 1
-    else:
-        fc.append("[key]anullsink")
-    kinds = {}
-    for e in res["sfx"]:
-        if e["t"] < total - 0.05 and e["kind"] in sfx_paths:
-            kinds.setdefault(e["kind"], []).append(e["t"])
-    if cta:
-        kinds.setdefault("notify", []).append(cta["t"] + 0.1)
-    for kind, times in kinds.items():
-        inputs += ["-i", str(sfx_paths[kind])]
-        labels = [f"s_{kind}_{j}" for j in range(len(times))]
-        fc.append(f"[{n}:a]aresample=48000,volume={au.get('sfx_db', -22)}dB,asplit={len(times)}" + "".join(f"[{l}i]" for l in labels)
-                  if len(times) > 1 else f"[{n}:a]aresample=48000,volume={au.get('sfx_db', -22)}dB[{labels[0]}i]")
-        for l, tt in zip(labels, times):
-            ms = int(max(0, tt - (0.18 if kind == "whoosh" else 0)) * 1000)
-            fc.append(f"[{l}i]adelay={ms}|{ms}[{l}]")
-            mix.append(f"[{l}]")
-        n += 1
-    fc.append(f"{''.join(mix)}amix=inputs={len(mix)}:normalize=0:dropout_transition=0,"
-              f"alimiter=limit=0.89:level=false,afade=t=out:st={max(0, total - 1.0):.3f}:d=1.0,"
-              f"atrim=duration={total:.3f}[aout]")
+        _mix_audio(fc, inputs, n, base, au, res, cta, total, music_path, sfx_paths)
 
     script = tmp / "filter.txt"
     script.write_text(";\n".join(fc))
@@ -416,6 +429,7 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
            *venc, "-pix_fmt", "yuv420p", "-r", str(fps), "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
            "-t", f"{total:.3f}", "-movflags", "+faststart", str(out_path), timeout=7200)
     if not preview:
-        write_srt(res, out_path.with_suffix(".srt"))
-        shutil.copy(ass, out_path.with_suffix(".ass"))
+        if ass:
+            write_srt(res, out_path.with_suffix(".srt"))
+            shutil.copy(ass, out_path.with_suffix(".ass"))
     return out_path

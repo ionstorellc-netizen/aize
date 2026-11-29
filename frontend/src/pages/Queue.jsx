@@ -3,6 +3,8 @@ import { useParams, useNavigate, Link } from 'react-router-dom'
 import { toast } from '../lib.jsx'
 import { api, act, useApi, Badge, Stages, ago, StyleCard, Modal } from '../lib.jsx'
 
+const OWN_LABELS = { avatar_generation: 'Your recording', audio_mixing: 'Final render (your original sound)' }
+
 export default function Queue() {
   const { pid } = useParams()
   const nav = useNavigate()
@@ -23,6 +25,10 @@ export default function Queue() {
     setPick(false); setSelStyle(null); setSelSrc(null); p.reload()
   }
   const SRC = [['mix', 'My clips + stock', 'Your own clips where they fit, free stock for the rest'], ['mine', 'Only my clips', 'Only footage you uploaded (graphics when nothing fits)'], ['stock', 'Only stock', 'Pexels / Pixabay clips, free for commercial use']]
+  const chooseSubs = async lang => {
+    await act(() => api(`/projects/${pid}/subtitles`, { method: 'POST', body: { lang } }), lang === 'none' ? 'No subtitles' : 'Making subtitles')
+    p.reload()
+  }
   const approve = async st => { await act(() => api(`/projects/${pid}/stages/${st}/approve`, { method: 'POST' }), 'Approved, continuing'); p.reload() }
   const retry = async st => { await act(() => api(`/projects/${pid}/stages/${st}/retry`, { method: 'POST' }), 'Restarted from this stage'); p.reload() }
   const upload = async e => {
@@ -69,13 +75,20 @@ export default function Queue() {
               <button className="btn primary" disabled={!sStyle || !sSrc} onClick={() => choose(sStyle, sSrc)}>Start editing</button></div>
           </div>
         })()}
+        {P.stages.find(s => s.name === 'subtitle_generation' && s.status === 'requires_approval') && <div className="card" style={{ borderColor: 'var(--gold)' }}>
+          <h2>Which subtitles should this video have?</h2>
+          <p className="small muted" style={{ marginBottom: 12 }}>If you pick a language different from the one you speak, the studio translates your words for the subtitles.</p>
+          <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+            {[['english', 'English'], ['roman_urdu', 'Roman Urdu'], ['none', 'No subtitles']].map(([k, l]) =>
+              <button key={k} className={'btn' + (k === 'none' ? '' : ' primary')} onClick={() => chooseSubs(k)}>{l}</button>)}
+          </div></div>}
         <div className="card" style={{ padding: 0 }}>
           <table><thead><tr><th style={{ width: 30 }}>#</th><th>Stage</th><th>Status</th><th>Result</th><th></th></tr></thead><tbody>
-            {P.stages.map((s, i) => <tr key={s.name}><td className="dim">{i + 1}</td><td><b>{s.label}</b>{s.attempts > 1 && <div className="small dim">{s.attempts} attempts</div>}</td>
+            {P.stages.map((s, i) => <tr key={s.name}><td className="dim">{i + 1}</td><td><b>{P.avatar_mode === 'own_recording' ? (OWN_LABELS[s.name] || s.label) : s.label}</b>{s.attempts > 1 && <div className="small dim">{s.attempts} attempts</div>}</td>
               <td><Badge s={s.status} /></td><td className="small" style={{ maxWidth: 560 }}>{s.message}
                 {s.name === 'script_approval' && P.script_id && <div><Link to="/scripts">Open script #{P.script_id} in Script Studio</Link></div>}</td>
               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                {s.status === 'requires_approval' && s.name !== 'style_choice' && !(s.name === 'avatar_generation' && !P.recording_asset_id && P.avatar_mode === 'own_recording') && <button className="btn sm green" onClick={() => approve(s.name)}>{s.name === 'quality_control' || s.name === 'compliance_check' ? 'Override & approve' : 'Approve'}</button>}{' '}
+                {s.status === 'requires_approval' && s.name !== 'style_choice' && s.name !== 'subtitle_generation' && !(s.name === 'avatar_generation' && !P.recording_asset_id && P.avatar_mode === 'own_recording') && <button className="btn sm green" onClick={() => approve(s.name)}>{s.name === 'quality_control' || s.name === 'compliance_check' ? 'Override & approve' : 'Approve'}</button>}{' '}
                 {['failed', 'completed', 'skipped', 'requires_approval'].includes(s.status) && <button className="btn sm" onClick={() => retry(s.name)}>{s.status === 'failed' ? 'Retry' : 'Re-run from here'}</button>}</td></tr>)}
           </tbody></table>
         </div>

@@ -39,10 +39,17 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
     # audio
     ld = loudness(master)
     tp, li = ld["true_peak_db"], ld["integrated_lufs"]
-    checks.append(_check("Audio clipping", "pass" if tp is not None and tp <= -0.5 else "fail",
-                         f"true peak {tp} dBTP", critical=True))
-    checks.append(_check("Audio loudness", "pass" if li is not None and -18 <= li <= -12 else "warn",
-                         f"{li} LUFS integrated (target about -14 to -16 for social)"))
+    orig = (edl.get("audio") or {}).get("original")
+    if orig:  # your own recording keeps its sound untouched, so these are only notes
+        checks.append(_check("Audio clipping", "pass" if tp is not None and tp <= -0.5 else "warn",
+                             f"true peak {tp} dBTP (original sound kept as recorded)"))
+        checks.append(_check("Audio loudness", "pass" if li is not None and -20 <= li <= -10 else "warn",
+                             f"{li} LUFS integrated (original sound kept as recorded)"))
+    else:
+        checks.append(_check("Audio clipping", "pass" if tp is not None and tp <= -0.5 else "fail",
+                             f"true peak {tp} dBTP", critical=True))
+        checks.append(_check("Audio loudness", "pass" if li is not None and -18 <= li <= -12 else "warn",
+                             f"{li} LUFS integrated (target about -14 to -16 for social)"))
     # black / frozen
     p = run([FFMPEG, "-hide_banner", "-i", str(master), "-vf", "blackdetect=d=0.4:pix_th=0.08", "-an", "-f", "null", "-"])
     blacks = [(float(s), float(e)) for s, e in re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", p.stderr)]
@@ -55,7 +62,7 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
                          "none" if not freezes else f"static sections at {freezes} s (check graphics/B-roll)"))
     # subtitles
     res = resolved(edl)
-    subs = res["subtitles"]
+    subs = [] if edl.get("subtitles_off") else res["subtitles"]
     non_roman = [w["w"] for ph in subs for w in ph["words"] if has_non_roman(w["w"])]
     checks.append(_check("Latin script", "pass" if not non_roman else "fail",
                          "all subtitle text is Latin script" if not non_roman else f"non-Roman words: {non_roman[:8]}", critical=True))
@@ -63,7 +70,7 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
     overl = sum(1 for x, y in zip(subs, subs[1:]) if y["t0"] < x["t1"] - 0.01)
     checks.append(_check("Subtitle timing", "pass" if not bad_t and not overl else "warn",
                          f"{len(subs)} captions, {len(bad_t)} too short/out of range, {overl} overlaps"))
-    low_conf = edl.get("_low_confidence_words", [])
+    low_conf = [] if edl.get("subtitles_off") else edl.get("_low_confidence_words", [])
     checks.append(_check("Subtitle spelling", "warn" if low_conf else "pass",
                          f"{len(low_conf)} low-confidence words to review: {low_conf[:10]}" if low_conf else
                          "recogniser confidence OK" + (" (Claude-polished)" if edl.get("_subtitles_polished") else "")))

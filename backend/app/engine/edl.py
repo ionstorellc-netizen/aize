@@ -176,32 +176,55 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
     cta_len = style["cta"]["duration_s"]
     cta_start = max(0, total - cta_len)
 
-    def free(t0, t1):
-        return t1 <= cta_start - 0.2 and all(t1 <= a or t0 >= b for a, b in busy)
+    def free(t0, t1, spans=None):
+        return t1 <= cta_start - 0.2 and all(t1 <= a or t0 >= b for a, b in (busy if spans is None else spans))
 
     tmap = make_src_to_tl(edl)
+    tinv = make_tl_to_src(edl)
     # B-roll first (it is the priority visual layer)
-    gap_lo, gap_hi = style["broll"]["gap_s"]
-    target = style["broll"].get("coverage_target", 0.45)
+    bst = style["broll"]
+    gap_lo, gap_hi = bst["gap_s"]
+    target = bst.get("coverage_target", 0.45)
+    heavy = target >= 0.6  # B-roll-led reference: clips run back to back and continue under the CTA card
+    min_gap = 0.15 if heavy else min(0.4, gap_lo * 0.5)
+    end_limit = (total - style["cta"].get("end_fade_s", 1.2) - 0.2) if heavy else cta_start - 0.2
+    min_ok = max(1.2, min(bst["min_len_s"], 2.0) * 0.75)
+    head_end = busy[0][1]
+    broll_spans = []
     covered = 0.0
     for i, item in enumerate(broll_plan or []):
         t0 = tmap(item["src_t"])
         if t0 is None:
             continue
-        dur = max(style["broll"]["min_len_s"], min(style["broll"]["max_len_s"], item.get("dur", 2.2)))
-        if not free(t0 - gap_lo * 0.5, t0 + dur):
+        dur = max(bst["min_len_s"], min(bst["max_len_s"], item.get("dur", 2.2)))
+        # start at the sentence, or slide a little later / trim, so a clip that overlaps the previous one still fits
+        s0 = max(t0, head_end)
+        for a, b in sorted(broll_spans):
+            if s0 < b + min_gap and s0 + min_ok > a - min_gap:
+                s0 = b + min_gap
+        if s0 > t0 + max(1.5, dur * 0.6):
             continue
+        nxt = min([a for a, _ in broll_spans if a >= s0] + [end_limit + min_gap])
+        e0 = min(s0 + dur, nxt - min_gap, end_limit)
+        if e0 - s0 < min_ok:
+            continue
+        dur = e0 - s0
         # keep B-roll close to the reference's share of screen time (running budget, a little headroom)
-        if covered + dur > target * 1.25 * max(t0 + dur, total * 0.35) + 0.5:
+        if covered + dur > target * 1.25 * max(e0, total * 0.35) + 0.5:
+            continue
+        src_t = tinv(s0) if s0 > t0 + 1e-3 else item["src_t"]
+        if src_t is None:
             continue
         covered += dur
-        busy.append((t0, t0 + dur))
-        edl["broll"].append({"id": _id(), "src_t": item["src_t"], "dur": round(dur, 2), "path": item["path"],
+        broll_spans.append((s0, e0))
+        busy.append((s0, e0))
+        edl["broll"].append({"id": _id(), "src_t": round(src_t, 3), "dur": round(dur, 2), "path": item["path"],
                              "media": item.get("media", "video"), "mode": item.get("mode", "card"),
                              "label": item.get("label", ""), "query": item.get("query", ""),
                              "asset_id": item.get("asset_id"), "source": item.get("source", ""),
                              "in": item.get("in", 0.0)})
-        edl["sfx"].append({"id": _id(), "src_t": item["src_t"], "kind": "whoosh" if item.get("mode") == "full" else "pop"})
+        edl["sfx"].append({"id": _id(), "src_t": round(src_t, 3), "kind": "whoosh" if item.get("mode") == "full" else "pop"})
+    title_spans = [busy[0]] if heavy else busy  # in B-roll-led styles the callouts sit on top of the B-roll
 
     # keyword callouts at first mention of niche terms / script keywords
     kw_list = [k.lower() for k in ((script or {}).get("keywords") or [])] or NICHE_TERMS
@@ -212,10 +235,10 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
             parts = term.split()
             if lowered[idx:idx + len(parts)] == [_norm(p) for p in parts] and term not in used:
                 t0 = tmap(w["s"])
-                if t0 is None or not free(t0, t0 + 1.4):
+                if t0 is None or not free(t0, t0 + 1.4, title_spans):
                     continue
                 used.add(term)
-                busy.append((t0, t0 + 1.4))
+                title_spans.append((t0, t0 + 1.4))
                 label = " ".join(x["w"] for x in kept_words[idx:idx + len(parts)]).strip(",.?!")
                 edl["titles"].append({"id": _id(), "kind": "keyword", "src_t": w["s"], "dur": 1.4,
                                       "text": label, "sub": ""})
@@ -247,6 +270,21 @@ def make_src_to_tl(edl):
         for a, b, off in spans:
             if a - 1e-3 <= src_t < b:
                 return round(off + (src_t - a), 3)
+        return None
+    return f
+
+
+def make_tl_to_src(edl):
+    spans, t = [], 0.0
+    for s in edl["segments"]:
+        d = s["src_out"] - s["src_in"]
+        spans.append((t, t + d, s["src_in"]))
+        t += d
+
+    def f(tl):
+        for a, b, src in spans:
+            if a - 1e-3 <= tl < b:
+                return round(src + (tl - a), 3)
         return None
     return f
 

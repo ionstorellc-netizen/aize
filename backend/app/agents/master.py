@@ -104,10 +104,18 @@ def approved_script(ctx):
         return (sc.status, sc.data, sc.id) if sc else None
 
 
+def own_take(ctx):
+    """An already-recorded video uploaded to be edited as-is (no script attached): planning stages are skipped."""
+    d = ctx.data()
+    return ctx.project().avatar_mode == "own_recording" and d.get("recording_asset_id") and not d.get("script_id")
+
+
 # ------------------------------------------------------------------ stages
 
 def st_research(ctx):
     d = ctx.data()
+    if own_take(ctx) and not d.get("research_run_id"):
+        raise Skip("Editing your uploaded video: no research needed.")
     if d.get("research_run_id"):
         with SessionLocal() as s:
             rr = s.get(ResearchRun, d["research_run_id"])
@@ -141,6 +149,8 @@ def st_topic(ctx):
     d = ctx.data()
     if d.get("idea_id") or d.get("topic_approved"):
         return "Topic approved", {"topic": ctx.project().topic}
+    if own_take(ctx):
+        raise Skip("Editing your uploaded video: no topic approval needed.")
     raise NeedsApproval("Approve the topic (or pick one of the research ideas) to continue.",
                         {"topic": ctx.project().topic})
 
@@ -151,7 +161,7 @@ def st_script(ctx):
     if sc:
         return f"Script #{sc[2]} attached", {"script_id": sc[2]}
     p = ctx.project()
-    if p.avatar_mode == "own_recording" and d.get("recording_asset_id") and not claude.configured():
+    if own_take(ctx):
         raise Skip("Using your uploaded recording as-is (no script needed).")
     if not claude.configured():
         raise NeedsApproval("Claude is not configured: write or paste the script in Script Studio and attach it to this project.")

@@ -41,7 +41,7 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
       <div className="field"><label>Approved idea (optional)</label><select value={f.idea_id} onChange={e => set('idea_id', e.target.value)}>
         <option value="">—</option>{(ideas.data || []).map(i => <option key={i.id} value={i.id}>{i.title}</option>)}</select></div>
       <div className="field"><label>Existing script (optional)</label><select value={f.script_id} onChange={e => set('script_id', e.target.value)}>
-        <option value="">— generate a new one</option>{(scripts.data || []).map(s => <option key={s.id} value={s.id}>#{s.id} {s.title} ({s.status})</option>)}</select></div>
+        <option value="">{f.avatar_mode === 'own_recording' && file ? '— none: edit my video as recorded' : '— generate a new one'}</option>{(scripts.data || []).map(s => <option key={s.id} value={s.id}>#{s.id} {s.title} ({s.status})</option>)}</select></div>
     </div>
     <div className="field"><label>Research run (optional)</label><select value={f.research_run_id} onChange={e => set('research_run_id', e.target.value)}>
       <option value="">— run research automatically if YouTube is connected</option>{(runs.data || []).filter(r => r.status === 'done').map(r => <option key={r.id} value={r.id}>#{r.id} {r.query || r.categories.join(', ')}</option>)}</select></div>
@@ -51,7 +51,7 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
     <div className="field"><label>B-roll from</label><select value={f.broll_source} onChange={e => set('broll_source', e.target.value)}>
       <option value="">Ask me before editing</option><option value="mix">My clips + stock</option><option value="mine">Only my clips</option><option value="stock">Only stock (Pexels / Pixabay)</option></select></div>
     </div>
-    {f.avatar_mode === 'own_recording' && <div className="field"><label>Recording (optional now, you can upload later)</label>
+    {f.avatar_mode === 'own_recording' && <div className="field"><label>Your video (already recorded? upload it here and the studio edits it as it is: no research or script steps)</label>
       <input type="file" accept="video/*" onChange={e => setFile(e.target.files[0])} /></div>}
     <div className="row" style={{ justifyContent: 'flex-end', marginTop: 8 }}>
       <button className="btn" onClick={onClose}>Cancel</button>

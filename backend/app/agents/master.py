@@ -626,7 +626,10 @@ def analyze_style(sid, log=print):
         log(f"Reference '{meta['name']}' analysed")
     except Exception as e:
         msg = str(e) if isinstance(e, StageError) else f"{type(e).__name__}: {e}"
-        S.update(sid, _status="failed", _error=msg, _progress="")
+        if meta.get("profile"):  # a re-measure failed: keep the previous, working style
+            S.update(sid, _status="ready", _error="Last re-analysis failed: " + msg, _progress="")
+        else:
+            S.update(sid, _status="failed", _error=msg, _progress="")
         raise
 
 

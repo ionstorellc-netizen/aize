@@ -16,7 +16,7 @@ from pathlib import Path
 from ..db import SessionLocal, Asset
 from ..providers import claude
 from ..engine.edl import resolved
-from ..util import ffmpeg
+from ..util import ffmpeg, StageError
 from .schemas import ComplianceReview
 
 PLATFORMS = ["TikTok", "Instagram", "Facebook", "YouTube"]
@@ -86,7 +86,7 @@ def run(master: Path, edl, avatar_mode, workdir: Path, project_id=None, script=N
                              fix="When posting: TikTok → 'AI-generated content' toggle; YouTube → 'Altered or synthetic content: Yes'; "
                                  "Instagram/Facebook → 'Add AI label'"))
     # ---- 4. words (Claude)
-    reviewed = False
+    reviewed, rv = False, None
     if claude.configured():
         spoken = " ".join(w["w"] for ph in res["subtitles"] for w in ph["words"])
         texts = [t["text"] + (" / " + t["sub"] if t.get("sub") else "") for t in res["titles"]]
@@ -105,7 +105,14 @@ def run(master: Path, edl, avatar_mode, workdir: Path, project_id=None, script=N
                    {"type": "text", "text": "Frames of the finished video:"}]
         for t, f in frames:
             content += [{"type": "text", "text": f"frame at {t}s"}, claude.image_block(f)]
-        rv = claude.structured(SYSTEM, content, ComplianceReview, project_id=project_id, purpose="compliance", effort="medium")
+        try:
+            rv = claude.structured(SYSTEM, content, ComplianceReview, project_id=project_id, purpose="compliance", effort="medium")
+        except StageError as e:
+            rv = None
+            checks.append(_check("Words, captions and visuals", "manual",
+                                 f"the automatic guideline review could not run ({e}). Re-run this stage once Claude works, "
+                                 "or read the captions yourself before posting"))
+    if claude.configured() and rv is not None:
         reviewed = True
         for it in rv.issues:
             st = {"block": "fail", "warn": "warn", "info": "info"}[it.severity]
@@ -113,7 +120,7 @@ def run(master: Path, edl, avatar_mode, workdir: Path, project_id=None, script=N
                                  platforms=it.platforms or PLATFORMS, fix=it.fix))
         if not rv.issues:
             checks.append(_check("Words, captions and visuals", "pass", rv.summary or "no community-guideline risks found"))
-    else:
+    elif not claude.configured():
         checks.append(_check("Words, captions and visuals", "manual",
                              "connect Claude in Integrations for an automatic guideline review; read the captions yourself before posting"))
     blocks = [c for c in checks if c["critical"] and c["status"] == "fail"]

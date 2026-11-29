@@ -26,6 +26,8 @@ export default function Editor() {
   const { pid } = useParams()
   const nav = useNavigate()
   const projects = useApi('/projects')
+  const prefsApi = useApi('/settings/preferences')
+  const maxDur = (prefsApi.data?.default_duration_s || prefsApi.data?.value?.default_duration_s || [30, 50])[1]
   const withEdit = (projects.data || []).filter(p => p.stages.find(s => s.name === 'video_editing' && s.status === 'completed'))
   const [edl, setEdl] = useState(null)
   const [hist, setHist] = useState({ past: [], future: [] })
@@ -97,7 +99,7 @@ export default function Editor() {
         <button className="btn primary" onClick={exportFinal}>Export final MP4</button>
       </div>
     </div>
-    {res.duration > 50.5 && <div className="note" style={{ marginBottom: 10 }}>The cut is {res.duration.toFixed(1)}s, over the 50s target. Delete or trim shots below.</div>}
+    {res.duration > maxDur + 0.5 && <div className="note" style={{ marginBottom: 10 }}>The cut is {res.duration.toFixed(1)}s, over the {maxDur}s target in Settings. Delete or trim shots below.</div>}
     <div className="grid" style={{ gridTemplateColumns: '300px 1fr 330px', alignItems: 'start' }}>
       <div className="card" style={{ padding: 12 }}>
         <div className="tabs" style={{ marginBottom: 8 }}>{['preview', 'master', 'source'].map(k => <button key={k} className={src === k ? 'on' : ''} onClick={() => setSrc(k)}>{k}</button>)}</div>

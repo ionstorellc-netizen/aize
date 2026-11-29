@@ -52,6 +52,11 @@ AUDIENCE = {
 }
 
 
+def _dur():
+    from .content import duration_range
+    return duration_range()
+
+
 def _audience():
     return AUDIENCE[video_language()]
 
@@ -106,7 +111,7 @@ def _deterministic_rank(videos, limit=20):
     return out
 
 
-STRATEGIST_SYSTEM = """You are the Content Strategist for an e-commerce education creator who makes 30-50 second
+STRATEGIST_SYSTEM = """You are the Content Strategist for an e-commerce education creator who makes {lo}-{hi} second
 {audience}
 You receive REAL video data from the YouTube Data API. Rank the strongest video opportunities.
 Rules:
@@ -172,7 +177,7 @@ def run(run_id, log=print):
                                                "views_per_day", "engagement_rate", "description")} for v in
                        sorted(videos, key=lambda x: x.get("views_per_day") or 0, reverse=True)[:80]]
             import json
-            res = claude.structured(STRATEGIST_SYSTEM.format(audience=_audience()),
+            res = claude.structured(STRATEGIST_SYSTEM.format(audience=_audience(), lo=_dur()[0], hi=_dur()[1]),
                                     f"Return the 20 strongest opportunities.\nVIDEOS JSON:\n{json.dumps(compact, ensure_ascii=False)}",
                                     OpportunityList, purpose="strategist")
             valid = {v["url"] for v in videos}

@@ -2,7 +2,7 @@
 import json
 import re
 
-from ..store import video_language
+from ..store import video_language, get_setting
 from ..db import SessionLocal, Idea, Script, ResearchRun
 from ..providers import claude
 from ..util import StageError, has_non_roman, has_cjk
@@ -42,13 +42,37 @@ def _lang_name():
     return {"english": "English", "mandarin": "Simplified Chinese (Mandarin)"}.get(video_language(), "Roman Urdu")
 
 
-def _length_ok(spoken):
-    """30-50 s of speech: 80-125 words, or about 130-220 Chinese characters."""
+def duration_range():
+    """(min, max) seconds from Settings > Default duration."""
+    try:
+        lo, hi = get_setting("preferences").get("default_duration_s", [30, 50])
+        lo, hi = int(lo), int(hi)
+    except (TypeError, ValueError):
+        lo, hi = 30, 50
+    lo = max(5, min(lo, 170))
+    return lo, max(lo + 5, min(hi, 180))
+
+
+def length_target():
+    """(min, max, unit) of spoken text that fits the duration setting."""
+    lo, hi = duration_range()
     if video_language() == "mandarin":
-        n = len([c for c in spoken if has_cjk(c)])
-        return 120 <= n <= 230, f"{n} Chinese characters", "130-210 Chinese characters"
-    wc = word_count(spoken)
-    return 75 <= wc <= 135, f"{wc} words", "80-125 words"
+        return round(lo * 4.2), round(hi * 4.0), "Chinese characters"
+    return round(lo * 2.6), round(hi * 2.5), "words"
+
+
+def _length_ok(spoken):
+    a, b, unit = length_target()
+    n = len([c for c in spoken if has_cjk(c)]) if unit == "Chinese characters" else word_count(spoken)
+    return a * 0.93 <= n <= b * 1.07, f"{n} {unit}", f"{a}-{b} {unit}"
+
+
+def _structure():
+    lo, hi = duration_range()
+    p = lambda f: round(hi * f)
+    return (f"Structure (seconds, total {lo}-{hi}): 0-3 powerful hook; 3-{p(.25)} problem or curiosity; {p(.25)}-{p(.6)} main "
+            f"value; {p(.6)}-{p(.85)} key insight or payoff; {p(.85)}-{hi} call to action (a genuine question viewers want "
+            "to answer, or 'follow for part 2').")
 
 
 def _china(*texts):
@@ -60,13 +84,12 @@ def _china(*texts):
 IDEAS_SYSTEM = """You are the Viral Content Idea Generator for a channel about e-commerce and life in China.
 {voice}
 Use the research data provided. competitor_inspiration_urls must be copied exactly from the provided source urls
-(or be empty if none fit). Ideas must be factually sound and teachable in 30-50 seconds. No income guarantees."""
+(or be empty if none fit). Ideas must be factually sound and teachable in {lo}-{hi} seconds. No income guarantees."""
 
-SCRIPT_SYSTEM = """You are the Script Agent. Write a 30-50 second short-form script for the creator's AI avatar.
+SCRIPT_SYSTEM = """You are the Script Agent. Write a {lo}-{hi} second short-form script for the creator's AI avatar.
 {voice}
-Structure (seconds): 0-3 powerful hook; 3-12 problem or curiosity; 12-30 main educational value;
-30-42 key insight or payoff; 42-50 call to action (a genuine question viewers want to answer, or 'follow for part 2').
-Speaking rate is about 2.6 words per second, so total spoken words must be 80-125.
+{structure}
+Speaking rate is about {rate}, so the total spoken text must be {length}. Stay inside this length.
 Every scene needs 2-3 concrete stock-footage queries in English that literally show what is being said
 (e.g. "amazon warehouse conveyor", "yiwu market shop stalls", "factory production line packaging").
 Be factually accurate; put any claim that needs checking (fees, numbers, policies) in fact_check_notes.
@@ -93,7 +116,8 @@ def generate_ideas(topic="", research_run_id=None, category=None, n=10, log=prin
     if category:
         prompt += f"\nCategory filter: {category}"
     prompt += f"\nRESEARCH DATA (verified metrics, may be empty):\n{json.dumps(ctx, ensure_ascii=False)[:60000]}"
-    res = claude.structured(IDEAS_SYSTEM.format(voice=_voice()), prompt, IdeaList, purpose="ideas")
+    lo, hi = duration_range()
+    res = claude.structured(IDEAS_SYSTEM.format(voice=_voice(), lo=lo, hi=hi), prompt, IdeaList, purpose="ideas")
     valid = set()
     for o in ctx.get("opportunities", []):
         valid |= set(o.get("source_urls", []))
@@ -142,10 +166,10 @@ def generate_script(idea=None, topic="", project_id=None, notes="", log=print):
     if _china(topic, json.dumps(idea or {}, ensure_ascii=False)):
         prompt += "\n" + CHINA_TOPICS
     prompt += "\n" + GUIDELINE_RULES
-    system = SCRIPT_SYSTEM.format(voice=_voice())
-    if video_language() == "mandarin":
-        system = system.replace("total spoken words must be 80-125", "total spoken text must be 130-210 Chinese characters "
-                                "(about 4.2 characters per second)")
+    lo, hi = duration_range()
+    a, b, unit = length_target()
+    system = SCRIPT_SYSTEM.format(voice=_voice(), lo=lo, hi=hi, structure=_structure(), length=f"{a}-{b} {unit}",
+                                  rate="4.2 Chinese characters per second" if unit != "words" else "2.6 words per second")
     out, check = None, None
     for attempt in range(3):
         out = claude.structured(system, prompt, ScriptOut, project_id=project_id, purpose="script")

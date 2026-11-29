@@ -31,6 +31,8 @@ export default function Scripts() {
   const zh = (spokenText.match(/[\u3400-\u9fff]/g) || []).length
   const words = zh + spokenText.replace(/[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/g, ' ').split(/\s+/).filter(Boolean).length
   const secs = zh / 4.2 + (words - zh) / WPS
+  const prefsApi = useApi('/settings/preferences')
+  const [dLo, dHi] = prefsApi.data?.default_duration_s || prefsApi.data?.value?.default_duration_s || [30, 50]
   const [checking, setChecking] = useState(false)
   const g = d?.guidelines
   const check = async () => { if (dirty) await save(); setChecking(true); try { await act(() => api(`/scripts/${sel}/check`, { method: 'POST' }), 'Checked'); await list.reload() } finally { setChecking(false) } }
@@ -40,7 +42,7 @@ export default function Scripts() {
   const generate = async () => { const r = await act(() => api('/scripts/generate', { method: 'POST', body: gen }), 'Writing script…'); setGenOpen(false); job.start(r.job_id) }
   const manual = async () => { const r = await act(() => api('/scripts', { method: 'POST', body: man }), 'Script saved'); setManualOpen(false); await list.reload(); setSel(null) }
   return <div className="page">
-    <div className="head"><div><h1>Script <em>Studio</em></h1><p>30–50 second scripts in your video language: hook, problem, value, payoff, CTA. Every script must pass Douyin, WeChat Channels, TikTok, Instagram, Facebook and YouTube guidelines before it can be approved.</p></div>
+    <div className="head"><div><h1>Script <em>Studio</em></h1><p>{dLo}–{dHi} second scripts (Settings → duration) in your video language: hook, problem, value, payoff, CTA. Every script must pass Douyin, WeChat Channels, TikTok, Instagram, Facebook and YouTube guidelines before it can be approved.</p></div>
       <div className="row"><button className="btn" onClick={() => setManualOpen(true)}>Write manually</button>
         <button className="btn primary" disabled={!claudeOk || job.running} title={claudeOk ? '' : 'Add your Anthropic key in Integrations'} onClick={() => setGenOpen(true)}>{job.running ? 'Writing…' : 'Generate script'}</button></div></div>
     {!claudeOk && <div className="note" style={{ marginBottom: 14 }}>Claude is not connected, so scripts can't be generated yet. You can still write or paste scripts manually.</div>}
@@ -54,7 +56,7 @@ export default function Scripts() {
         <div className="card">
           <div className="row between">
             <input style={{ fontSize: 18, fontWeight: 700, maxWidth: 560 }} value={draft.title} onChange={e => { setDraft({ ...draft, title: e.target.value }); setDirty(true) }} />
-            <div className="row"><Badge s={cur?.status} /><span className={secs < 30 || secs > 50 ? 'badge warn' : 'badge ok'}>{zh ? `${zh} characters` : `${words} words`} · ~{secs.toFixed(0)}s spoken</span>
+            <div className="row"><Badge s={cur?.status} /><span className={secs < dLo || secs > dHi ? 'badge warn' : 'badge ok'} title={`Target from Settings: ${dLo}-${dHi} s`}>{zh ? `${zh} characters` : `${words} words`} · ~{secs.toFixed(0)}s spoken</span>
               <button className="btn" disabled={!dirty} onClick={save}>Save</button>
               <button className="btn" disabled={checking} onClick={check}>{checking ? 'Checking…' : 'Check guidelines'}</button>
               <button className="btn green" onClick={approve}>Approve</button>

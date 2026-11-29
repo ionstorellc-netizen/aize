@@ -7,7 +7,7 @@ from pathlib import Path
 from ..config import FONTS_DIR, FFMPEG
 from ..util import ffmpeg, run, probe, ass_color, StageError
 from . import graphics, sfx
-from .face import detect as detect_face, crop_y
+from .face import detect as detect_face, crop_y, head_top
 from .edl import resolved
 
 
@@ -62,6 +62,26 @@ def _ts(t):
 
 # platform UI (caption text, buttons) covers roughly the bottom 18% of a 9:16 video on TikTok / Reels / Shorts
 SAFE_BOTTOM = 0.82
+
+
+def _above_head(png, y, head, H):
+    """Move an overlay image up so its visible part ends above the presenter's head (shrinking it if needed)."""
+    from PIL import Image
+    im = Image.open(png)
+    box = im.getbbox()
+    if not box:
+        return y
+    limit = int((head - 0.015) * H)
+    if y + box[3] <= limit:
+        return y
+    room = limit - int(0.03 * H)
+    vis = box[3] - box[1]
+    if vis > room > 40:  # too tall for the space above the head: scale it down
+        k = room / vis
+        im = im.resize((max(1, int(im.width * k)), max(1, int(im.height * k))), Image.LANCZOS)
+        im.save(png)
+        box = im.getbbox()
+    return max(int(0.03 * H) - box[1], limit - box[3])
 
 
 def caption_bottom(style, face, zooms, H=1920):
@@ -208,8 +228,39 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
     card = style["broll"]["card"]
     cwid = int(W * card["width_ratio"]) // 2 * 2
     chei = int(cwid * 0.75) // 2 * 2
-    mask = graphics.card_mask(cwid, chei, card["corner_radius"], tmp / "card_mask.png")
-    frame, pad = graphics.card_frame(cwid, chei, card["corner_radius"], card["border_px"], card["border_color"], tmp / "card_frame.png")
+    zooms = sorted({max(1.0, float(s.get("zoom", 1.0))) for s in edl["segments"]})
+    head = head_top(face, zooms, H)  # nothing may cover the presenter's face or body: overlays stay above this line
+    seg_t, acc = [], 0.0  # output time span and zoom of each shot, so each B-roll box is sized for the framing under it
+    for sg in edl["segments"]:
+        dd = sg["src_out"] - sg["src_in"]
+        seg_t.append((acc, acc + dd, max(1.0, float(sg.get("zoom", 1.0)))))
+        acc += dd
+    card_files, said = {}, set()
+
+    def head_at(t0, t1):  # top of the head for the shots shown between t0 and t1 (None: face not found)
+        return head_top(face, [z for a0, a1, z in seg_t if a0 < t1 and a1 > t0] or zooms, H)
+
+    def card_box(t0, t1):
+        """(width, height, top y, files) for a box shown t0..t1, or None when it can only go full screen."""
+        cw, chh, y = cwid, chei, card["y_ratio"]
+        if face.get("detected"):
+            hd = head_at(t0, t1)
+            y = min(card["y_ratio"], 0.05)
+            avail = (hd - 0.02 - y) * H
+            if avail < 0.14 * H:
+                return None
+            if avail < chh:
+                chh = int(avail) // 2 * 2
+                cw = int(chh / 0.75) // 2 * 2
+        if (cw, chh) not in card_files:
+            k = len(card_files)
+            card_files[(cw, chh)] = (graphics.card_mask(cw, chh, card["corner_radius"], tmp / f"card_mask{k}.png"),
+                                     graphics.card_frame(cw, chh, card["corner_radius"], card["border_px"],
+                                                         card["border_color"], tmp / f"card_frame{k}.png"))
+            if face.get("detected"):
+                log(f"B-roll box {cw}x{chh} placed above your head, clear of your face and body")
+        return cw, chh, y, card_files[(cw, chh)]
+
     for i, b in enumerate(res["broll"]):
         t, d = b["t"], b["dur"]
         if t >= total - 0.1:
@@ -225,7 +276,11 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
         n += 1
         fade = f"fade=t=in:st=0:d=0.12:alpha=1,fade=t=out:st={max(0, d - 0.12):.3f}:d=0.12:alpha=1"
         bst = style["broll"]
-        if b.get("mode") == "full":
+        box = None if b.get("mode") == "full" else card_box(t, t + d)
+        if box is None and b.get("mode") != "full" and "full" not in said:
+            said.add("full")
+            log("Some B-roll is shown full screen because there is no room for a box above your head")
+        if box is None:
             zoom = ""
             if bst.get("full_motion") == "slow_zoom":  # Ken Burns push-in like the reference
                 nf = max(1, int(d * fps))
@@ -235,32 +290,32 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
                       f"setsar=1,{_grade_filter(edl.get('grade', {}))},format=yuva420p,{fade},setpts=PTS+{t:.3f}/TB[b{i}]")
             fc.append(f"[{cur}][b{i}]overlay=0:0:eof_action=pass:enable='between(t,{t:.3f},{t + d:.3f})'[vb{i}]")
         else:
+            cwid_b, chei_b, y_card, (mask, (frame, pad)) = box
             inputs += ["-loop", "1", "-t", f"{d + 0.1:.3f}", "-i", str(mask)]
             min_ = n
             n += 1
             inputs += ["-loop", "1", "-t", f"{d + 0.1:.3f}", "-i", str(frame)]
             fin = n
             n += 1
-            fc.append(f"[{vin}:v]{trim},fps={fps},scale={cwid}:{chei}:force_original_aspect_ratio=increase,"
-                      f"crop={cwid}:{chei},setsar=1,format=yuva420p[bc{i}]")
+            fc.append(f"[{vin}:v]{trim},fps={fps},scale={cwid_b}:{chei_b}:force_original_aspect_ratio=increase,"
+                      f"crop={cwid_b}:{chei_b},setsar=1,format=yuva420p[bc{i}]")
             fc.append(f"[{min_}:v]format=gray,trim=duration={d:.3f},setpts=PTS-STARTPTS[bm{i}]")
             fc.append(f"[bc{i}][bm{i}]alphamerge[ba{i}]")
             fc.append(f"[{fin}:v]format=rgba,trim=duration={d:.3f},setpts=PTS-STARTPTS[bf{i}]")
             fc.append(f"[bf{i}][ba{i}]overlay={pad}:{pad}:format=auto,format=yuva420p,{fade},setpts=PTS+{t:.3f}/TB[b{i}]")
-            x = (W - cwid) // 2 - pad
-            y0 = int(H * card["y_ratio"]) - pad
+            x = (W - cwid_b) // 2 - pad
+            y0 = int(H * y_card) - pad
             motion = bst.get("card_motion", "pop_in")
             if motion == "cut":
                 yexp = f"{y0}"
             elif motion == "slide_in":
-                yexp = f"{y0}+260*pow(max(0\\,1-(t-{t:.3f})/0.3)\\,2)"
+                yexp = f"{y0}-260*pow(max(0\\,1-(t-{t:.3f})/0.3)\\,2)"
             else:
-                yexp = f"{y0}+50*max(0\\,1-(t-{t:.3f})/0.22)"
+                yexp = f"{y0}-50*max(0\\,1-(t-{t:.3f})/0.22)"
             fc.append(f"[{cur}][b{i}]overlay=x={x}:y='{yexp}':eof_action=pass:enable='between(t,{t:.3f},{t + d:.3f})'[vb{i}]")
         cur = f"vb{i}"
 
     # subtitles
-    zooms = sorted({max(1.0, float(s.get("zoom", 1.0))) for s in edl["segments"]})
     cap_bottom = caption_bottom(style, face, zooms, H)
     log(f"Captions placed with their bottom at {cap_bottom:.2f} of the height (clear of the face)")
     ass = write_ass(res, style, tmp / "subs.ass", W, H, bottom=cap_bottom)
@@ -275,13 +330,17 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
         if ti["kind"] == "hook":
             graphics.hook_title(ti["text"], ti.get("sub", ""), style, png, W)
             y = int(H * 0.06)
+            if head is not None:
+                y = _above_head(png, y, head_at(t, t + d), H)
         else:
             graphics.keyword_bar(ti["text"], ti.get("sub", ""), style, png, W)
             y = int(H * tcfg["position_y_ratio"])
+            if head is not None:  # keep title text above the head, never across the face or body
+                y = _above_head(png, y, head_at(t, t + d), H)
         inputs += ["-loop", "1", "-t", f"{d + 0.1:.3f}", "-i", str(png)]
         fc.append(f"[{n}:v]format=yuva420p,trim=duration={d:.3f},fade=t=in:st=0:d=0.1:alpha=1,"
                   f"fade=t=out:st={max(0, d - 0.15):.3f}:d=0.15:alpha=1,setpts=PTS+{t:.3f}/TB[t{i}]")
-        yexp = f"{y}+30*max(0\\,1-(t-{t:.3f})/0.18)"
+        yexp = f"{y}-30*max(0\\,1-(t-{t:.3f})/0.18)"
         fc.append(f"[{cur}][t{i}]overlay=x=(W-w)/2:y='{yexp}':eof_action=pass:enable='between(t,{t:.3f},{t + d:.3f})'[vt{i}]")
         cur = f"vt{i}"
         n += 1
@@ -291,9 +350,10 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
     if cta:
         t, d = cta["t"], total - cta["t"]
         png = graphics.cta_card(cta["text"], cta.get("sub", ""), style, tmp / "cta.png", W)
+        cta_y = _above_head(png, int(H * 0.07), head_at(t, t + d), H) if head is not None else int(H * 0.07)
         inputs += ["-loop", "1", "-t", f"{d + 0.1:.3f}", "-i", str(png)]
         fc.append(f"[{n}:v]format=yuva420p,trim=duration={d:.3f},fade=t=in:st=0:d=0.2:alpha=1,setpts=PTS+{t:.3f}/TB[cta]")
-        fc.append(f"[{cur}][cta]overlay=x=(W-w)/2:y={int(H * 0.07)}:eof_action=pass:enable='gte(t,{t:.3f})'[vc]")
+        fc.append(f"[{cur}][cta]overlay=x=(W-w)/2:y={cta_y}:eof_action=pass:enable='gte(t,{t:.3f})'[vc]")
         cur = "vc"
         n += 1
         fadeout = cta.get("fade", 1.0)

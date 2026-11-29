@@ -66,3 +66,16 @@ def chin_on_screen(face, z, H):
     ch = H / z
     y0 = crop_y(face, z, H, ch) / H
     return (face["bottom"] - y0) * z
+
+
+def head_top(face, zooms, H):
+    """Highest point of the presenter's head (hair included) in the output frame (0-1), over every framing used.
+    Anything placed above this line never covers the face or body. None when the face wasn't detected."""
+    if not face or not face.get("detected"):
+        return None
+    hair = 0.3 * (face["bottom"] - face["top"])  # the detector's box starts at the forehead; leave room for hair
+    tops = []
+    for z in zooms or [1.0]:
+        y0 = crop_y(face, z, H, H / z) / H
+        tops.append((face["top"] - hair - y0) * z)
+    return max(0.0, min(tops))

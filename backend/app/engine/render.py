@@ -62,7 +62,13 @@ def _ts(t):
 def write_ass(res, style, path, W=1080, H=1920):
     sub, pal = style["subtitles"], style["palette"]
     margin_v = int(H * (1 - sub["position_y_ratio"]))
-    font_name = "Playfair Display"
+    font_name = style.get("fonts", {}).get("subtitle") or "Playfair Display"
+    if font_name in ("Playfair Display", "Playfair Display SemiBold"):
+        font_name = "Playfair Display"
+    outline = int(sub.get("outline_px", 0) or 0)
+    boxed = sub.get("box", True)
+    border_style, border_w = (3, 14) if boxed else (1, outline)
+    edge = ass_color(sub["box_color"], 0x10) if boxed else ass_color(sub.get("outline_color", "#000000"))
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -72,14 +78,16 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,{font_name},{sub['font_size']},{ass_color(sub['text_color'])},{ass_color(sub['text_color'])},{ass_color(sub['box_color'], 0x10)},{ass_color(sub['box_color'], 0x10)},0,0,0,0,100,100,0,0,{3 if sub.get('box', True) else 1},14,0,2,60,60,{margin_v},1
+Style: Cap,{font_name},{sub['font_size']},{ass_color(sub['text_color'])},{ass_color(sub['text_color'])},{edge},{edge},0,0,0,0,100,100,0,0,{border_style},{border_w},{0 if boxed else 2},2,60,60,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     cream, gold, muted = ass_color(sub["text_color"]), ass_color(sub["active_word_color"]), ass_color(sub["upcoming_word_color"])
+    if sub.get("mode") == "phrase":  # reference shows whole phrases without a moving word highlight
+        gold = muted = cream
     lines = []
-    for ph in res["subtitles"]:
+    for ph in (res["subtitles"] if sub.get("enabled", True) else []):
         ws = ph["words"]
         for k, w in enumerate(ws):
             t0 = w["t0"] if k else ph["t0"]

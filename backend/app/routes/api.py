@@ -17,6 +17,7 @@ from ..agents import master
 from ..agents.master import STAGES, enqueue, reset_from, project_dir
 from ..engine import edl as E
 from ..util import probe, ffmpeg, StageError
+from .. import styles as S
 
 r = APIRouter(prefix="/api")
 
@@ -42,7 +43,7 @@ def ser_project(p: Project, full=False):
                        "started_at": s.started_at.isoformat() if s.started_at else None,
                        "finished_at": s.finished_at.isoformat() if s.finished_at else None} for s in p.stages],
            "script_id": d.get("script_id"), "idea_id": d.get("idea_id"), "research_run_id": d.get("research_run_id"),
-           "recording_asset_id": d.get("recording_asset_id")}
+           "recording_asset_id": d.get("recording_asset_id"), "style_id": d.get("style_id")}
     pdir = project_dir(p.id)
     exp = pdir / "export"
     mp4s = list(exp.glob("*.mp4")) if exp.exists() else []
@@ -435,6 +436,7 @@ class ProjectIn(BaseModel):
     idea_id: int | None = None
     script_id: int | None = None
     research_run_id: int | None = None
+    style_id: str | None = None  # empty = ask me before editing
     auto_start: bool = True
 
 
@@ -457,6 +459,8 @@ def create_project(body: ProjectIn):
                 data["topic_approved"] = True
         if body.research_run_id:
             data["research_run_id"] = body.research_run_id
+        if body.style_id and S.get_meta(body.style_id):
+            data["style_id"] = body.style_id
         p = Project(title=body.title, topic=body.topic, category=body.category, avatar_mode=body.avatar_mode, data=data)
         master.create_stages(p)
         s.add(p)
@@ -533,6 +537,9 @@ def approve_stage(pid: int, stage: str):
         if sid:
             approve_script(sid)
             return {"ok": True}
+    elif stage == "style_choice":
+        if not ctx.data().get("style_id"):
+            ctx.update(style_id=S.default_style_id())
     elif stage == "quality_control":
         ctx.update(qc_override=True)
         reset_from(pid, "export")
@@ -559,8 +566,34 @@ def retry_stage(pid: int, stage: str):
         raise HTTPException(404)
     if stage in ("quality_control", "export", "audio_mixing"):
         master.Ctx(pid).update(final_approved=False, qc_override=False)
+    if stage == "style_choice":  # re-running the choice asks again
+        master.Ctx(pid).update(style_id=None, final_approved=False, qc_override=False)
     reset_from(pid, stage)
     return {"job_id": enqueue("pipeline", project_id=pid)}
+
+
+class StyleChoice(BaseModel):
+    style_id: str
+
+
+@r.post("/projects/{pid}/style")
+def choose_style(pid: int, body: StyleChoice):
+    """Pick the editing reference for a project. Re-edits the video if it was already edited in another style."""
+    m = S.get_meta(body.style_id)
+    if not m or m["status"] != "ready":
+        raise HTTPException(400, "That editing reference is not ready yet.")
+    ctx = master.Ctx(pid)
+    old = ctx.data().get("style_id")
+    ctx.update(style_id=body.style_id)
+    with SessionLocal() as s:
+        stages = {st.name: st.status for st in s.query(Stage).filter_by(project_id=pid)}
+    first = "style_choice" if "style_choice" in stages else "broll_selection"
+    if stages.get(first) == "requires_approval" or (old != body.style_id and stages.get(first) in ("completed", "skipped", "failed")):
+        ctx.update(final_approved=False, qc_override=False)
+        reset_from(pid, first)
+        enqueue("pipeline", project_id=pid)
+        return {"ok": True, "rerun": True}
+    return {"ok": True, "rerun": False}
 
 
 @r.post("/projects/{pid}/recording")
@@ -588,7 +621,7 @@ async def upload_recording(pid: int, file: UploadFile = File(...)):
 def duplicate(pid: int):
     with SessionLocal() as s:
         p = s.get(Project, pid)
-        keep = {k: v for k, v in (p.data or {}).items() if k in ("idea_id", "research_run_id", "script_id", "topic_approved", "cta")}
+        keep = {k: v for k, v in (p.data or {}).items() if k in ("idea_id", "research_run_id", "script_id", "topic_approved", "cta", "style_id")}
         q = Project(title=p.title + " (copy)", topic=p.topic, category=p.category, avatar_mode=p.avatar_mode, data=keep)
         master.create_stages(q)
         s.add(q)
@@ -853,6 +886,104 @@ async def upload_reference(which: str, file: UploadFile = File(...)):
 
 def extract_reference_frame(video):
     ffmpeg("-ss", "2", "-i", str(video), "-frames:v", "1", "-vf", "scale=720:-2", str(REFERENCES_DIR / "avatar_ref.jpg"))
+
+
+# ------------------------------------------------------------------ editing reference library
+
+def ser_style(m):
+    return {"id": m["id"], "name": m["name"], "status": m["status"], "builtin": m["builtin"],
+            "summary": m.get("summary", ""), "measured": m.get("measured", {}), "error": m.get("error", ""),
+            "progress": m.get("progress", ""), "preview": media_url(m.get("preview")), "thumb": media_url(m.get("thumb")),
+            "is_default": m["id"] == S.default_style_id(), "created_at": m.get("created_at"),
+            "look": _look(m.get("profile") or {})}
+
+
+def _look(p):
+    """A few values for the library cards (so the person can tell styles apart at a glance)."""
+    s, b, pal = p.get("subtitles", {}), p.get("broll", {}), p.get("palette", {})
+    return {"caption_font": p.get("fonts", {}).get("subtitle"), "caption_color": s.get("text_color"),
+            "highlight": s.get("active_word_color") if s.get("mode") != "phrase" else None,
+            "box": s.get("box_color") if s.get("box") else None, "captions": s.get("enabled", True),
+            "words_per_caption": s.get("max_words_per_line"), "broll_share": b.get("coverage_target"),
+            "fullscreen_share": round(1 - b.get("card_ratio", 0.65), 2), "cut_every": p.get("pacing", {}).get("angle_change_every_s"),
+            "accent": pal.get("gold"), "primary": pal.get("primary"), "titles": p.get("titles", {}).get("enabled", True)}
+
+
+@r.get("/styles")
+def list_styles():
+    return [ser_style(m) for m in S.list_all()]
+
+
+@r.post("/styles")
+async def upload_style(file: UploadFile = File(...), name: str = Form("")):
+    sid, dest = S.create(name, file.filename)
+    with open(dest, "wb") as fh:
+        shutil.copyfileobj(file.file, fh)
+    try:
+        info = probe(dest)
+        if not info["video"]:
+            raise StageError("no video stream")
+        d = S.style_dir(sid)
+        ffmpeg("-ss", f"{min(2.0, (info['duration'] or 1) / 3):.2f}", "-i", str(dest), "-frames:v", "1",
+               "-vf", "scale=360:-2", str(d / "thumb.jpg"))
+    except Exception as e:
+        S.delete(sid)
+        raise HTTPException(400, f"Could not read that video: {e}")
+    S.update(sid, _status="queued", _progress="Waiting to be analysed")
+    enqueue("analyze_style", style_id=sid)
+    return ser_style(S.get_meta(sid))
+
+
+@r.get("/styles/{sid}")
+def get_style(sid: str):
+    m = S.get_meta(sid)
+    if not m:
+        raise HTTPException(404)
+    return {**ser_style(m), "profile": m["profile"]}
+
+
+class StyleSave(BaseModel):
+    name: str | None = None
+    profile: dict | None = None
+
+
+@r.put("/styles/{sid}")
+def save_style(sid: str, body: StyleSave):
+    m = S.get_meta(sid)
+    if not m:
+        raise HTTPException(404)
+    prof = body.profile if body.profile is not None else m["profile"]
+    if body.name:
+        prof = {**prof, "name": body.name}
+    S.save_profile(sid, prof, name=body.name)
+    return {"ok": True}
+
+
+@r.post("/styles/{sid}/reanalyze")
+def reanalyze_style(sid: str):
+    m = S.get_meta(sid)
+    if not m or m["builtin"]:
+        raise HTTPException(400, "Only uploaded references can be re-analysed.")
+    S.update(sid, _status="queued", _progress="Waiting to be analysed", _error="")
+    return {"job_id": enqueue("analyze_style", style_id=sid)}
+
+
+@r.post("/styles/{sid}/default")
+def default_style(sid: str):
+    m = S.get_meta(sid)
+    if not m or m["status"] != "ready":
+        raise HTTPException(400, "That reference is not ready yet.")
+    S.set_default(sid)
+    return {"ok": True}
+
+
+@r.delete("/styles/{sid}")
+def delete_style(sid: str):
+    try:
+        S.delete(sid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ analytics

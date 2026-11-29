@@ -11,6 +11,7 @@ from pathlib import Path
 from ..config import PROJECTS_DIR, REFERENCES_DIR, WORKER_THREADS
 from ..db import SessionLocal, Project, Stage, Job, Script, Idea, ResearchRun, Asset, now
 from ..store import get_setting, video_language
+from .. import styles as S
 from ..providers import claude, heygen, youtube
 from ..engine import transcribe as T, edl as E, render as R
 from ..util import StageError, write_json, has_non_roman
@@ -24,6 +25,7 @@ STAGES = [
     ("script_generation", "Script generation"),
     ("script_approval", "Script approval"),
     ("avatar_generation", "Avatar generation"),
+    ("style_choice", "Choose editing reference"),
     ("broll_selection", "B-roll selection"),
     ("video_editing", "Video editing"),
     ("subtitle_generation", "Subtitle generation"),
@@ -214,12 +216,37 @@ def st_avatar(ctx):
         "avatar_path": str(norm), "transcript_path": str(ctx.dir / "transcript.json"), "words": len(tr["words"])}
 
 
+def project_style(ctx_or_pid):
+    """The style profile of the editing reference chosen for this project (the default one if none)."""
+    ctx = ctx_or_pid if isinstance(ctx_or_pid, Ctx) else Ctx(ctx_or_pid)
+    return S.profile(ctx.data().get("style_id") or S.default_style_id())
+
+
+def st_style_choice(ctx):
+    d = ctx.data()
+    sid = d.get("style_id")
+    if sid:
+        m = S.get_meta(sid)
+        if m and m["status"] == "ready":
+            return f"Editing like: {m['name']}", {"style_id": sid, "name": m["name"]}
+        ctx.update(style_id=None)
+    ready = S.ready_styles()
+    prefs = get_setting("preferences")
+    if len(ready) <= 1 or not prefs.get("ask_style_each_video", True):
+        sid = S.default_style_id()
+        m = S.get_meta(sid)
+        ctx.update(style_id=sid)
+        return f"Editing like: {m['name']} (default)", {"style_id": sid, "name": m["name"]}
+    raise NeedsApproval("Which editing reference should this video copy? Pick one below.",
+                        {"choices": [m["id"] for m in ready], "default": S.default_style_id()})
+
+
 def _transcript(ctx):
     return json.loads((ctx.dir / "transcript.json").read_text())
 
 
 def st_broll(ctx):
-    style = get_setting("style_profile")
+    style = project_style(ctx)
     sc = approved_script(ctx)
     items = broll.plan(_transcript(ctx), ctx.dir, style, script=sc[1] if sc else None, project_id=ctx.pid, log=ctx.log)
     write_json(ctx.dir / "broll_plan.json", items)
@@ -228,7 +255,7 @@ def st_broll(ctx):
 
 
 def st_edit(ctx):
-    style, prefs = get_setting("style_profile"), get_setting("preferences")
+    style, prefs = project_style(ctx), get_setting("preferences")
     tr = _transcript(ctx)
     sc = approved_script(ctx)
     sdata = sc[1] if sc else {}
@@ -256,6 +283,7 @@ def st_edit(ctx):
                   max_duration=max_d, keep_sentence_ids=keep, hook=hook)
     low = [w["w"] for w in tr["words"] if w.get("p", 1) < 0.25]
     edl["_low_confidence_words"] = low[:40]
+    edl["style_id"] = style.get("_style_id")
     ctx.update(edl=edl)
     write_json(ctx.dir / "edl.json", edl)
     return (f"Edit built: {E.timeline_duration(edl):.1f}s, {len(edl['segments'])} shots, {len(edl['broll'])} B-roll, "
@@ -313,7 +341,7 @@ def _music_path(prefs):
 
 
 def st_audio_render(ctx):
-    style, prefs = get_setting("style_profile"), get_setting("preferences")
+    style, prefs = project_style(ctx), get_setting("preferences")
     edl = ctx.data()["edl"]
     out = ctx.dir / "master.mp4"
     R.render(edl, style, ctx.dir, out, preview=False, music_path=_music_path(prefs), log=ctx.log,
@@ -325,7 +353,7 @@ def st_audio_render(ctx):
 
 
 def st_qc(ctx):
-    style, prefs = get_setting("style_profile"), get_setting("preferences")
+    style, prefs = project_style(ctx), get_setting("preferences")
     edl = ctx.data()["edl"]
     ref = REFERENCES_DIR / "avatar_ref.jpg"
     rep = qc.run_qc(ctx.dir / "master.mp4", edl, style, prefs, ref, ctx.project().avatar_mode, ctx.dir, ctx.pid)
@@ -362,6 +390,7 @@ def st_export(ctx):
 
 HANDLERS = {"research": st_research, "competitor_analysis": st_competitors, "topic_approval": st_topic,
             "script_generation": st_script, "script_approval": st_script_approval, "avatar_generation": st_avatar,
+            "style_choice": st_style_choice,
             "broll_selection": st_broll, "video_editing": st_edit, "subtitle_generation": st_subtitles,
             "audio_mixing": st_audio_render, "quality_control": st_qc, "export": st_export}
 
@@ -417,8 +446,10 @@ def run_pipeline(pid, job_id=None):
 
 def reset_from(pid, name):
     """Mark `name` and every later stage pending (completed earlier stages are reused)."""
-    idx = STAGE_NAMES.index(name)
     with SessionLocal() as s:
+        row = s.query(Stage).filter_by(project_id=pid, name=name).first()
+        # use the project's own stage order: projects made before a stage was added have fewer stages
+        idx = row.order if row else STAGE_NAMES.index(name)
         for st in s.query(Stage).filter_by(project_id=pid):
             if st.order >= idx:
                 st.status, st.message = "pending", ""
@@ -465,14 +496,51 @@ def _execute(job_id, kind, pid, payload):
         if pid:
             Ctx(pid).update(script_id=sid)
         _job_log(job_id, f"script #{sid} created")
+    elif kind == "analyze_style":
+        analyze_style(payload["style_id"], log=lambda m_: _job_log(job_id, m_))
     elif kind == "preview":
         ctx = Ctx(pid, job_id)
         edl = ctx.data()["edl"]
-        R.render(edl, get_setting("style_profile"), ctx.dir, ctx.dir / "preview.mp4", preview=True,
+        R.render(edl, project_style(ctx), ctx.dir, ctx.dir / "preview.mp4", preview=True,
                  music_path=_music_path(get_setting("preferences")), log=ctx.log)
         ctx.update(preview_rendered_at=time.time())
     else:
         raise StageError(f"unknown job kind {kind}")
+
+
+def analyze_style(sid, log=print):
+    """Measure an uploaded editing reference and store its style profile in the library."""
+    from ..engine import style_analyze as SA
+    meta = S.get_meta(sid)
+    if not meta:
+        raise StageError("That editing reference no longer exists.")
+    S.update(sid, _status="analyzing", _error="", _progress="Starting")
+
+    def prog(msg):
+        log(msg)
+        S.update(sid, _progress=msg)
+    try:
+        d = S.style_dir(sid)
+        if not (d / "preview.mp4").exists():  # browser-safe player copy (phones often record HEVC)
+            prog("Making a preview copy")
+            from ..util import ffmpeg
+            ffmpeg("-i", str(meta["reference"]), "-vf", "scale=540:-2", "-c:v", "libx264", "-preset", "veryfast",
+                   "-crf", "26", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(d / "preview.mp4"))
+        use_claude = claude.configured()
+        base = S.get_meta(S.DEFAULT_ID)["profile"]
+        prof, measured, summary, suggested = SA.analyze(
+            meta["reference"], S.style_dir(sid) / "analysis", base, name=meta["name"], use_claude=use_claude, log=prog,
+            structured=lambda sys_, content, schema: claude.structured(sys_, content, schema, purpose="style_analysis",
+                                                                       effort="medium", max_tokens=24000),
+            image_block=claude.image_block)
+        S.update(sid, profile=prof, measured=measured, summary=summary or prof.get("notes", ""),
+                 suggested_name=suggested, _status="ready", _progress="")
+        shutil.rmtree(S.style_dir(sid) / "analysis" / "frames", ignore_errors=True)
+        log(f"Reference '{meta['name']}' analysed")
+    except Exception as e:
+        msg = str(e) if isinstance(e, StageError) else f"{type(e).__name__}: {e}"
+        S.update(sid, _status="failed", _error=msg, _progress="")
+        raise
 
 
 def _job_log(job_id, m):

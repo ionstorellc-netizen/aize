@@ -108,7 +108,8 @@ def plan(transcript, workdir: Path, style, script=None, project_id=None, log=pri
                 p = {"queries": _lexicon_queries(sent["text"]), "label": label, "prefer_graphic": False}
             queries = p["queries"] or _lexicon_queries(sent["text"])
             anchor = sent["words"][min(1, len(sent["words"]) - 1)]["s"]
-            dur = min(3.0, max(1.6, (sent["e"] - sent["s"]) * 0.7))
+            bst = style["broll"]
+            dur = min(bst.get("max_len_s", 3.0), max(bst.get("min_len_s", 1.6), (sent["e"] - sent["s"]) * 0.7))
             item = None
             if not p.get("prefer_graphic"):
                 if "library" in prefs_sources and queries:

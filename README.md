@@ -54,7 +54,11 @@ For frontend hot reload: `cd frontend && npm run dev` (proxies `/api` and `/medi
 1. **Integrations**: paste your keys, press **Save**, then **Test connection**. A provider only shows
    *connected* after a successful live test.
 2. **AI Avatar Studio**: the avatar reference (your IMG_4917) is shown here. Upload a newer one any time.
-3. **Editing Templates**: the style profile measured from IMG_4762 is the default for every project.
+3. **Editing References**: your library of editing styles. The built-in one is measured from IMG_4762. Upload more
+   reference videos (any number); each is analysed automatically into its own style: cut rhythm, pauses, captions
+   (font, colours, highlight, position, words per line), titles, B-roll share/timing/layout and colour grade.
+   The caption/title/B-roll read uses Claude vision, so connect Claude first; without it only rhythm, pauses,
+   loudness and colour are measured. B-roll clips are always sourced fresh per video (never copied).
 4. **Settings**: duration range, markets, categories, Claude model, export quality, approval rules.
 
 ## Making a video
@@ -65,8 +69,8 @@ Dashboard → **START NEW VIDEO PROJECT** → choose topic, category and present
 * **My own recording**: record the approved script yourself (phone, 9:16) and upload it. The studio
   removes pauses and repeated takes, then edits it in your style. This also works with no API keys at all.
 
-The project then runs through the 12 stages in **Production Queue**. It pauses for your approval at
-topic, script and final export (and at QC if a critical check fails). Every stage's output is saved, so
+Pick an **Editing reference** (or leave "Ask me before editing"). The project then runs through the 13 stages in **Production Queue**. It pauses for your approval at
+topic, script, the editing reference choice (when you have more than one) and final export (and at QC if a critical check fails). Every stage's output is saved, so
 **Retry** or **Re-run from here** only redoes that stage and the ones after it.
 
 Open **Video Editor** to change anything: shots (framing, trim, split, reorder, delete), B-roll (replace,

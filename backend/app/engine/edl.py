@@ -165,12 +165,14 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
     first_src = segments[0]["src_in"] if segments else 0
     hook_text = (hook or {}).get("text") or " ".join(w["w"] for w in kept_words[:4]).strip(",.?!")
     hook_sub = (hook or {}).get("sub", "")
-    edl["titles"].append({"id": _id(), "kind": "hook", "src_t": first_src, "dur": tstyle["duration_s"],
-                          "text": hook_text, "sub": hook_sub})
+    titles_on = tstyle.get("enabled", True)
+    if titles_on:
+        edl["titles"].append({"id": _id(), "kind": "hook", "src_t": first_src, "dur": tstyle["duration_s"],
+                              "text": hook_text, "sub": hook_sub})
     edl["sfx"].append({"id": _id(), "src_t": first_src, "kind": "impact"})
 
     # 5) overlays schedule: keyword callouts + B-roll, never overlapping each other
-    busy = [(0.0, tstyle["duration_s"] + 0.3)]
+    busy = [(0.0, tstyle["duration_s"] + 0.3)] if titles_on else [(0.0, 1.0)]
     cta_len = style["cta"]["duration_s"]
     cta_start = max(0, total - cta_len)
 
@@ -180,6 +182,8 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
     tmap = make_src_to_tl(edl)
     # B-roll first (it is the priority visual layer)
     gap_lo, gap_hi = style["broll"]["gap_s"]
+    target = style["broll"].get("coverage_target", 0.45)
+    covered = 0.0
     for i, item in enumerate(broll_plan or []):
         t0 = tmap(item["src_t"])
         if t0 is None:
@@ -187,6 +191,10 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
         dur = max(style["broll"]["min_len_s"], min(style["broll"]["max_len_s"], item.get("dur", 2.2)))
         if not free(t0 - gap_lo * 0.5, t0 + dur):
             continue
+        # keep B-roll close to the reference's share of screen time (running budget, a little headroom)
+        if covered + dur > target * 1.25 * max(t0 + dur, total * 0.35) + 0.5:
+            continue
+        covered += dur
         busy.append((t0, t0 + dur))
         edl["broll"].append({"id": _id(), "src_t": item["src_t"], "dur": round(dur, 2), "path": item["path"],
                              "media": item.get("media", "video"), "mode": item.get("mode", "card"),
@@ -199,7 +207,7 @@ def build(transcript, style, source_path, script=None, broll_plan=None, cta=None
     kw_list = [k.lower() for k in ((script or {}).get("keywords") or [])] or NICHE_TERMS
     used = set()
     lowered = [_norm(w["w"]) for w in kept_words]
-    for idx, w in enumerate(kept_words):
+    for idx, w in enumerate(kept_words if titles_on else []):
         for term in kw_list:
             parts = term.split()
             if lowered[idx:idx + len(parts)] == [_norm(p) for p in parts] and term not in used:

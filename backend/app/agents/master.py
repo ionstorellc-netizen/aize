@@ -291,7 +291,9 @@ def st_edit(ctx):
     plan_items = json.loads((ctx.dir / "broll_plan.json").read_text()) if (ctx.dir / "broll_plan.json").exists() else []
     max_d = prefs["default_duration_s"][1]
     keep = None
-    own = ctx.project().avatar_mode == "own_recording"  # your own video: nothing cut out; everything else follows the reference
+    # every spoken word stays in, for your own recordings and AI-avatar videos alike (Settings > keep_every_word);
+    # zooms, B-roll, titles and subtitles still follow the reference
+    own = ctx.project().avatar_mode == "own_recording" or prefs.get("keep_every_word", True)
     sents = E.sentences(E.remove_stutters(tr["words"]))
     talk = sum(s["e"] - s["s"] + 0.1 for s in sents)
     if talk > max_d and claude.configured() and not own:
@@ -312,14 +314,14 @@ def st_edit(ctx):
     edl = E.build(tr, style, ctx.dir / "avatar.mp4", script=sdata, broll_plan=plan_items, cta=cta,
                   max_duration=max_d, keep_sentence_ids=keep, hook=hook, as_recorded=own)
     if own:
-        ctx.log("Using your whole video with no cuts or trims; zooms, B-roll, titles and subtitles follow the reference")
+        ctx.log("Keeping every spoken word: no cuts, pause removal or trims; zooms, B-roll, titles and subtitles follow the reference")
     low = [w["w"] for w in tr["words"] if w.get("p", 1) < 0.25]
     edl["_low_confidence_words"] = low[:40]
     edl["style_id"] = style.get("_style_id")
     ctx.update(edl=edl)
     write_json(ctx.dir / "edl.json", edl)
     if own:
-        return (f"Kept your whole video, no cuts ({E.timeline_duration(edl):.1f}s, {len(edl['segments'])} shots), added {len(edl['broll'])} B-roll, "
+        return (f"Kept every spoken word, no cuts ({E.timeline_duration(edl):.1f}s, {len(edl['segments'])} shots), added {len(edl['broll'])} B-roll, "
                 f"{len(edl['titles'])} titles"), {"duration": E.timeline_duration(edl), "dropped": []}
     return (f"Edit built: {E.timeline_duration(edl):.1f}s, {len(edl['segments'])} shots, {len(edl['broll'])} B-roll, "
             f"{len(edl['titles'])} titles"), {"duration": E.timeline_duration(edl), "dropped": edl["dropped_sentences"]}

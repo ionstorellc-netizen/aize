@@ -83,7 +83,11 @@ def _china(*texts):
 
 IDEAS_SYSTEM = """You are the Viral Content Idea Generator for a channel about e-commerce and life in China.
 {voice}
-Use the research data provided. competitor_inspiration_urls must be copied exactly from the provided source urls
+Use the research data provided. Base every idea on evidence: topics and angles whose videos have high views per
+day, beat their own channel's size (outlier) or have strong engagement, then add a fresh angle this creator can own.
+Put the real numbers you relied on in viral_evidence (never invent numbers; say 'no research data' if none).
+Each viral_hook must use a proven hook pattern (curiosity gap, mistake warning, number list, bold result with proof,
+direct question, before/after, POV, myth-busting, insider secret). competitor_inspiration_urls must be copied exactly from the provided source urls
 (or be empty if none fit). Ideas must be factually sound and teachable in {lo}-{hi} seconds. No income guarantees."""
 
 SCRIPT_SYSTEM = """You are the Script Agent. Write a {lo}-{hi} second short-form script for the creator's AI avatar.
@@ -117,6 +121,8 @@ def _generate_ideas(topic="", research_run_id=None, category=None, n=10, log=pri
             rr = s.get(ResearchRun, research_run_id)
             if rr and rr.result:
                 ctx = {"opportunities": rr.result.get("opportunities", [])[:20],
+                       "top_viral_videos": rr.result.get("top_hooks", [])[:20],
+                       "other_platforms": rr.result.get("other_platforms", [])[:15],
                        "insights": rr.result.get("insights", {}),
                        "competitors": [{k: c.get(k) for k in ("name", "url", "followers", "top_videos")}
                                        for c in rr.result.get("competitors", [])[:20]]}
@@ -127,12 +133,15 @@ def _generate_ideas(topic="", research_run_id=None, category=None, n=10, log=pri
         prompt += f"\nRequested topic: {topic}"
     if category:
         prompt += f"\nCategory filter: {category}"
+    if not ctx:
+        ctx = _latest_research()
     prompt += f"\nRESEARCH DATA (verified metrics, may be empty):\n{json.dumps(ctx, ensure_ascii=False)[:60000]}"
     lo, hi = duration_range()
     res = claude.structured(IDEAS_SYSTEM.format(voice=_voice(), lo=lo, hi=hi), prompt, IdeaList, purpose="ideas")
     valid = set()
     for o in ctx.get("opportunities", []):
         valid |= set(o.get("source_urls", []))
+    valid |= {v.get("url") for v in ctx.get("top_viral_videos", []) + ctx.get("other_platforms", []) if v.get("url")}
     created = []
     with SessionLocal() as s:
         for i in res.ideas:
@@ -145,6 +154,27 @@ def _generate_ideas(topic="", research_run_id=None, category=None, n=10, log=pri
             created.append(row.id)
         s.commit()
     return created
+
+
+HOOK_GUIDE = """HOOKS: write exactly 5 different hook options in `hooks`, each a different proven pattern (curiosity gap,
+mistake warning, number list, bold result with proof, direct question, before/after, POV, myth-busting, insider
+secret). Each hook is the first ~3 seconds: concrete, specific, scroll-stopping, honest (no fake results, no clickbait
+the video does not pay off, no absolute 'best/No.1/guaranteed' words). Adapt the strongest real competitor hooks
+given below (put the url you adapted in inspired_by_url) rather than copying them. Put your strongest hook first and
+use it as the opening of scenes[0]."""
+
+
+def _latest_research(run_id=None):
+    """Top viral videos and other-platform posts from a research run (the given one, else the newest finished one)."""
+    with SessionLocal() as s:
+        rr = s.get(ResearchRun, run_id) if run_id else None
+        if not rr or rr.status != "done":
+            rr = s.query(ResearchRun).filter_by(status="done").order_by(ResearchRun.id.desc()).first()
+        if not rr or not rr.result:
+            return {}
+        return {"top_viral_videos": rr.result.get("top_hooks", [])[:20],
+                "other_platforms": rr.result.get("other_platforms", [])[:15],
+                "hook_patterns_seen": (rr.result.get("insights") or {}).get("hook_patterns", [])}
 
 
 def word_count(text):
@@ -191,6 +221,8 @@ def _generate_script(idea=None, topic="", project_id=None, notes="", log=print):
     if _china(topic, json.dumps(idea or {}, ensure_ascii=False)):
         prompt += "\n" + CHINA_TOPICS
     prompt += "\n" + GUIDELINE_RULES
+    research = _latest_research((idea or {}).get("research_run_id"))
+    prompt += "\n" + HOOK_GUIDE + "\nTOP COMPETITOR HOOKS (verified metrics):\n" + json.dumps(research, ensure_ascii=False)[:15000]
     lo, hi = duration_range()
     a, b, unit = length_target()
     system = SCRIPT_SYSTEM.format(voice=_voice(), lo=lo, hi=hi, structure=_structure(), length=f"{a}-{b} {unit}",
@@ -212,6 +244,13 @@ def _generate_script(idea=None, topic="", project_id=None, notes="", log=print):
         prompt += ("\n\nYour previous draft broke these platform guidelines (fix every one, keep the same topic):\n- "
                    + "\n- ".join(f"{i['quote']}: {i['problem']} Fix: {i['fix']}" for i in check["issues"] if i["severity"] == "block"))
     d = out.model_dump()
+    okurls = {v.get("url") for v in research.get("top_viral_videos", []) + research.get("other_platforms", [])}
+    for h in d.get("hooks", []):
+        if h.get("inspired_by_url") not in okurls:
+            h["inspired_by_url"] = ""
+        h["inspired_by"] = next((v for v in research.get("top_viral_videos", []) + research.get("other_platforms", [])
+                                 if v.get("url") == h["inspired_by_url"]), None)
+    d["hook_choice"] = 0 if d.get("hooks") else None
     if check is None:
         from .compliance import check_script
         check = check_script(d, project_id=project_id, log=log)

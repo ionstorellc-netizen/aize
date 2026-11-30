@@ -48,6 +48,9 @@ class IdeaOut(BaseModel):
     suggested_visuals: list[str]
     estimated_duration_s: int
     cta: str
+    viral_evidence: str = Field(default="", description="the real numbers behind this idea, copied from the research "
+                                "data (e.g. '3 Shorts on this topic got 1.2M, 640K and 410K views in 30 days; one beat its "
+                                "channel 18x'), or 'no research data' when none was given")
 
 
 class IdeaList(BaseModel):
@@ -58,14 +61,26 @@ class Scene(BaseModel):
     start_s: float
     end_s: float
     purpose: Literal["hook", "problem", "value", "payoff", "cta"]
-    spoken: str = Field(description="Spoken line in the requested language, Latin script only (for Roman Urdu keep English e-commerce terms in English)")
+    spoken: str = Field(description="Spoken line in the requested language: Simplified Chinese characters for Mandarin, Latin script for Roman Urdu (keep English e-commerce terms in English) and English")
     broll_queries: list[str] = Field(description="2-3 concrete English stock-footage search queries matching this line")
     visual_direction: str
     sfx: str
 
 
+class HookOption(BaseModel):
+    spoken: str = Field(description="the opening 1-2 spoken sentences (about 3 seconds), in the script's language")
+    on_screen: str = Field(description="2-5 word on-screen hook title in the script's language")
+    pattern: str = Field(description="the proven hook pattern used, e.g. curiosity gap, mistake warning, number list, "
+                         "bold result with proof, direct question, before/after, POV, myth-busting, secret/insider, urgency-free challenge")
+    inspired_by_url: str = Field(description="url of the top competitor video whose hook this adapts, copied exactly "
+                                 "from the provided list, or empty")
+    why: str = Field(description="one line on why this hook should stop the scroll for this audience")
+
+
 class ScriptOut(BaseModel):
     title: str
+    hooks: list[HookOption] = Field(default_factory=list, description="exactly 5 different hook options; the first "
+                                    "one is used in scenes[0] by default")
     hook_variations: list[str]
     scenes: list[Scene]
     cta: str

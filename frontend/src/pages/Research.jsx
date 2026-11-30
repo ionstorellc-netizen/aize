@@ -52,7 +52,7 @@ export default function Research() {
         <table><thead><tr><th>#</th><th>Opportunity</th><th>Interest</th><th>Recent popularity</th><th>Engagement</th><th>Search demand</th><th>Originality</th><th>Edu value</th><th>Relevance</th><th>Sources</th></tr></thead>
           <tbody>{res.opportunities.map((o, i) => <tr key={i}><td>{i + 1}</td>
             <td style={{ maxWidth: 320 }}><b>{o.title}</b>{o.category && <> <Badge>{o.category}</Badge></>}<div className="small muted">{o.why_now || o.proven_hook}</div>
-              {o.verified_metrics?.map(m => <div key={m.url} className="small dim">{fmtN(m.views)} views · {fmtN(m.likes)} likes · {fmtN(m.comments)} comments <Badge s="verified" /></div>)}</td>
+              {o.verified_metrics?.map(m => <div key={m.url} className="small dim">{fmtN(m.views)} views · {fmtN(m.likes)} likes · {fmtN(m.comments)} comments{m.outlier != null ? ` · beat its channel ${m.outlier}×` : ''} <Badge s="verified" /></div>)}</td>
             {['audience_interest', 'recent_popularity', 'engagement_signals', 'search_demand', 'content_originality', 'educational_value', 'audience_relevance'].map(k => <td key={k} className="small"><Score s={o.scores[k]} /></td>)}
             <td>{o.source_urls.map((u, j) => <div key={j}><a href={u} target="_blank">link {j + 1}</a></div>)}</td></tr>)}</tbody></table>
         <div className="dim small" style={{ marginTop: 8 }}>{res.opportunities[0]?.ranking_method}</div>
@@ -62,10 +62,14 @@ export default function Research() {
           <div className="card" key={k}><h2>{l} <Badge s={res.insights.label.split(' ')[0]} /></h2>
             {res.insights[k].length ? <ul style={{ paddingLeft: 18, margin: 0 }}>{res.insights[k].map((x, i) => <li key={i}>{x}</li>)}</ul> : <div className="muted small">{res.insights.label}</div>}</div>)}
       </div>
-      <div className="card"><h2>High-view videos found</h2>
-        <table><thead><tr><th>Video</th><th>Channel</th><th>Published</th><th>Views</th><th>Likes</th><th>Comments</th><th>Views/day</th><th>Eng. %</th></tr></thead>
-          <tbody>{res.videos.slice(0, 60).map(v => <tr key={v.id}><td style={{ maxWidth: 380 }}><a href={v.url} target="_blank">{v.title}</a></td><td>{v.channel}</td>
-            <td className="small">{v.published_at?.slice(0, 10)}</td><td>{fmtN(v.views)}</td><td>{fmtN(v.likes)}</td><td>{fmtN(v.comments)}</td><td>{fmtN(v.views_per_day)}</td><td>{v.engagement_rate ?? '—'}</td></tr>)}</tbody></table>
+      {res.other_platforms?.length > 0 && <div className="card" style={{ marginBottom: 16 }}><h2>Other platforms</h2>
+        <table><thead><tr><th>Post</th><th>Platform</th><th>Account</th><th>Views</th><th>Likes</th><th>Comments</th><th>Data</th></tr></thead>
+          <tbody>{res.other_platforms.slice(0, 30).map((v, i) => <tr key={i}><td style={{ maxWidth: 380 }}><a href={v.url} target="_blank">{v.title || v.url}</a></td><td>{v.platform}</td><td>{v.account}</td>
+            <td>{fmtN(v.views)}</td><td>{fmtN(v.likes)}</td><td>{fmtN(v.comments)}</td><td className="small dim">{v.verification}</td></tr>)}</tbody></table></div>}
+      <div className="card"><h2>High-view Shorts found (strongest evidence first)</h2>
+        <table><thead><tr><th>Video</th><th>Channel</th><th>Published</th><th>Views</th><th>Likes</th><th>Comments</th><th>Views/day</th><th>Eng. %</th><th title="Views divided by the channel's subscribers: how many times the video beat its own channel">Beat channel</th></tr></thead>
+          <tbody>{[...res.videos].sort((a, b) => (b.viral_score || 0) - (a.viral_score || 0)).slice(0, 60).map(v => <tr key={v.id}><td style={{ maxWidth: 380 }}><a href={v.url} target="_blank">{v.title}</a></td><td>{v.channel}</td>
+            <td className="small">{v.published_at?.slice(0, 10)}</td><td>{fmtN(v.views)}</td><td>{fmtN(v.likes)}</td><td>{fmtN(v.comments)}</td><td>{fmtN(v.views_per_day)}</td><td>{v.engagement_rate ?? '—'}</td><td>{v.outlier != null ? v.outlier + '×' : '—'}</td></tr>)}</tbody></table>
         <div className="dim small" style={{ marginTop: 8 }}>{res.notes.join(' ')}</div></div>
     </>}
     {!res && !run.data?.error && <div className="empty">No research results yet.</div>}

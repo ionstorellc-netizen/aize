@@ -81,6 +81,51 @@ def _metrics(v):
     return v
 
 
+def _viral_score(v):
+    """Evidence-based score: daily views, beating the channel's own size, engagement and niche fit."""
+    s = 0.0
+    if v.get("views_per_day"):
+        s += math.log10(v["views_per_day"] + 1) * 3
+    if v.get("outlier"):
+        s += min(math.log10(v["outlier"] + 1) * 4, 8)
+    if v.get("views"):
+        s += math.log10(v["views"] + 1)
+    if v.get("engagement_rate"):
+        s += min(v["engagement_rate"], 15) / 3
+    return s + v.get("niche_relevance", 0) * 3
+
+
+def _other_platform_evidence(log=print):
+    """Posts of competitors on other platforms: Instagram via the free Graph API (refreshed when it is connected),
+    TikTok / Douyin / others as entered by hand in Competitor Intelligence."""
+    from ..providers import instagram
+    out = []
+    with SessionLocal() as s:
+        rows = [(c.id, c.platform, c.name, c.url, c.followers, dict(c.data or {})) for c in
+                s.query(Competitor).filter(Competitor.platform != "YouTube").limit(40)]
+    for cid, plat, name, url, followers, data in rows:
+        if plat == "Instagram" and instagram.configured() and data.get("handle"):
+            try:
+                data = instagram.business_discovery(data["handle"])
+                followers = data.get("followers")
+                with SessionLocal() as s:
+                    c = s.get(Competitor, cid)
+                    c.data, c.followers = data, followers
+                    s.commit()
+                log(f"Instagram: refreshed @{data.get('handle')}")
+            except Exception as e:  # keep going with what we have
+                log(f"Instagram refresh failed for {name}: {e}")
+        for m in (data.get("videos") or data.get("top_videos") or [])[:12]:
+            eng = (m.get("likes") or 0) + (m.get("comments") or 0)
+            out.append({"platform": plat, "account": name, "url": m.get("url") or url, "title": m.get("title", ""),
+                        "views": m.get("views"), "likes": m.get("likes"), "comments": m.get("comments"),
+                        "published_at": m.get("published_at"), "account_followers": followers,
+                        "beat_account": round(eng / max(followers or 0, 1000), 3) if followers else None,
+                        "verification": m.get("verification", "entered by you" if plat != "Instagram" else "verified")})
+    out.sort(key=lambda x: (x.get("views") or 0) + 20 * ((x.get("likes") or 0) + (x.get("comments") or 0)), reverse=True)
+    return out[:40]
+
+
 def _deterministic_rank(videos, limit=20):
     def score(v):
         s = 0
@@ -149,13 +194,20 @@ def run(run_id, log=print):
         ids = []
         for q in queries:
             for r in regions:
-                log(f"YouTube search: '{q}' region={r}")
+                log(f"YouTube Shorts search: '{q}' region={r} (most viewed, last 90 days + rising this fortnight)")
                 ids += youtube.search_videos(q, region=r, max_results=25)
+                ids += youtube.search_videos(q, region=r, max_results=15, days=14)  # what is taking off right now
         ids = list(dict.fromkeys(ids))
         videos = [_metrics(v) for v in youtube.video_details(ids)]
         videos = [v for v in videos if v.get("niche_relevance", 0) > 0]
         ch_ids = list(dict.fromkeys(v["channel_id"] for v in videos if v.get("channel_id")))
         channels = {c["id"]: c for c in youtube.channel_details(ch_ids)}
+        for v in videos:  # outlier = views divided by the channel's subscribers: a video that beat its own channel
+            subs = (channels.get(v.get("channel_id")) or {}).get("followers")
+            v["channel_followers"] = subs
+            v["outlier"] = round(v["views"] / max(subs, 1000), 1) if v.get("views") is not None and subs is not None else None
+            v["viral_score"] = round(_viral_score(v), 2)
+        others = _other_platform_evidence(log)
 
         # competitors = channels that keep producing high-performing niche content
         by_ch = {}
@@ -174,13 +226,18 @@ def run(run_id, log=print):
 
         if claude.configured():
             compact = [{k: v.get(k) for k in ("url", "title", "channel", "published_at", "views", "likes", "comments",
-                                               "views_per_day", "engagement_rate", "description")} for v in
-                       sorted(videos, key=lambda x: x.get("views_per_day") or 0, reverse=True)[:80]]
+                                               "views_per_day", "engagement_rate", "outlier", "channel_followers",
+                                               "description")} for v in
+                       sorted(videos, key=lambda x: x.get("viral_score") or 0, reverse=True)[:80]]
             import json
             res = claude.structured(STRATEGIST_SYSTEM.format(audience=_audience(), lo=_dur()[0], hi=_dur()[1]),
-                                    f"Return the 20 strongest opportunities.\nVIDEOS JSON:\n{json.dumps(compact, ensure_ascii=False)}",
+                                    f"Return the 20 strongest opportunities, strongest evidence first (high views_per_day, "
+                                    f"outlier = how many times the video beat its own channel's subscriber count, engagement)."
+                                    f"\nYOUTUBE SHORTS JSON:\n{json.dumps(compact, ensure_ascii=False)}"
+                                    f"\nOTHER PLATFORMS (Instagram via API, TikTok/Douyin as entered by the user):\n"
+                                    f"{json.dumps(others, ensure_ascii=False)[:20000]}",
                                     OpportunityList, purpose="strategist")
-            valid = {v["url"] for v in videos}
+            valid = {v["url"] for v in videos} | {o["url"] for o in others if o.get("url")}
             opps = []
             for o in res.opportunities[:20]:
                 d = o.model_dump()
@@ -190,11 +247,13 @@ def run(run_id, log=print):
                 src = [v for v in videos if v["url"] in d["source_urls"]]
                 d["verified_metrics"] = [{"url": v["url"], "views": v.get("views"), "likes": v.get("likes"),
                                           "comments": v.get("comments"), "published_at": v.get("published_at"),
-                                          "views_per_day": v.get("views_per_day")} for v in src]
+                                          "views_per_day": v.get("views_per_day"), "outlier": v.get("outlier")} for v in src]
+                d["viral_score"] = round(max([v.get("viral_score") or 0 for v in src] or [0]), 2)
                 d["scores"] = {k: {"value": val, "label": "estimated", "unit": "0-10 (Claude judgement)"}
                                for k, val in d["scores"].items()}
                 d["ranking_method"] = "Claude strategist over verified YouTube metrics"
                 opps.append(d)
+            opps.sort(key=lambda o: o.get("viral_score") or 0, reverse=True)
             insights = {"audience_questions": res.audience_questions, "trending_subjects": res.trending_subjects,
                         "hook_patterns": res.hook_patterns, "label": "estimated (Claude analysis of verified titles)"}
         else:
@@ -202,7 +261,10 @@ def run(run_id, log=print):
             insights = {"audience_questions": [], "trending_subjects": [], "hook_patterns": [],
                         "label": "unavailable (configure Claude for qualitative insights)"}
 
-        result = {"queries": queries, "regions": regions, "video_count": len(videos),
+        top_hooks = [{k: v.get(k) for k in ("url", "title", "views", "views_per_day", "outlier", "channel")}
+                     for v in sorted(videos, key=lambda x: x.get("viral_score") or 0, reverse=True)[:25]]
+        result = {"queries": queries, "regions": regions, "video_count": len(videos), "top_hooks": top_hooks,
+                  "other_platforms": others,
                   "videos": sorted(videos, key=lambda x: x.get("views") or 0, reverse=True)[:150],
                   "competitors": [{k: c[k] for k in c if k != "top_videos"} | {"top_videos": [
                       {k: v.get(k) for k in ("url", "title", "views", "likes", "comments", "published_at")} for v in c["top_videos"]]}
@@ -213,7 +275,9 @@ def run(run_id, log=print):
                             "research uses YouTube (including Chinese-language videos); check Douyin's own 抖音热点 / "
                             "creator centre for what is trending there.",
                             "TikTok: the official Research API is restricted to approved researchers, so TikTok accounts must be added manually.",
-                            "Instagram: add accounts by username in Competitor Intelligence once the Graph API is configured."]}
+                            "Instagram: competitor accounts you add by username are refreshed through the free Graph API when it is connected.",
+                            "Facebook: no free API for other people's Reels.",
+                            "Outlier = views divided by the channel's subscribers; a high number means the topic/hook, not the channel size, drove the views."]}
         with SessionLocal() as s:
             for c in comp:
                 if not s.query(Competitor).filter_by(platform="YouTube", external_id=c["id"]).first():

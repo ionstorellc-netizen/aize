@@ -48,6 +48,7 @@ export default function Ideas() {
         <div className="row between"><span className="row" style={{ gap: 6 }}><Badge>{i.category}</Badge>{d.language && <Badge>{LANG_NAME[d.language]}</Badge>}</span><Badge s={i.status} /></div>
         <h2 style={{ margin: 0 }}>{i.title}</h2>
         {d.viral_hook && <div className="serif gold" style={{ fontSize: 20, fontStyle: 'italic' }}>“{d.viral_hook}”</div>}
+        {d.viral_evidence && <div className="small" style={{ color: 'var(--gold2)' }}>📈 {d.viral_evidence}</div>}
         {d.why_it_matters && <div className="small muted">{d.why_it_matters}</div>}
         {d.talking_points?.length > 0 && <ul className="small" style={{ paddingLeft: 18, margin: 0 }}>{d.talking_points.map((t, k) => <li key={k}>{t}</li>)}</ul>}
         <div className="small dim">{d.target_audience} {d.estimated_duration_s ? `· ~${d.estimated_duration_s}s` : ''}</div>

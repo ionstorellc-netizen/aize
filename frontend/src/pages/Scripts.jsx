@@ -34,6 +34,15 @@ export default function Scripts() {
   const prefsApi = useApi('/settings/preferences')
   const [dLo, dHi] = prefsApi.data?.default_duration_s || prefsApi.data?.value?.default_duration_s || [30, 50]
   const [checking, setChecking] = useState(false)
+  const pickHook = k => upd(x => {
+    const h = x.hooks[k], old = x.hooks[x.hook_choice ?? -1]
+    x.scenes = x.scenes || []
+    if (!x.scenes.length) x.scenes.push({ start_s: 0, end_s: 3, purpose: 'hook', spoken: '', broll_queries: [], visual_direction: '', sfx: '' })
+    const first = x.scenes[0].spoken || ''
+    x.scenes[0].spoken = old && first.startsWith(old.spoken) ? h.spoken + first.slice(old.spoken.length) : h.spoken
+    x.hook_title = h.on_screen
+    x.hook_choice = k
+  })
   const g = d?.guidelines
   const check = async () => { if (dirty) await save(); setChecking(true); try { await act(() => api(`/scripts/${sel}/check`, { method: 'POST' }), 'Checked'); await list.reload() } finally { setChecking(false) } }
   useEffect(() => { if (cur && !dirty) setDraft(JSON.parse(JSON.stringify(cur))) }, [cur?.data?.guidelines])
@@ -63,6 +72,15 @@ export default function Scripts() {
               <button className="btn green" onClick={approve}>Approve</button>
               <button className="btn primary" onClick={() => setProj(true)}>Produce video</button></div>
           </div>
+          {d.hooks?.length > 0 && <div style={{ marginTop: 12 }}>
+            <b>Choose your hook</b> <span className="small dim">5 options built from proven patterns and the top competitor hooks in your research. The chosen one opens the video.</span>
+            <div className="grid g3" style={{ marginTop: 8 }}>{d.hooks.map((h, k) => <div key={k} className="card" style={{ padding: 12, borderColor: d.hook_choice === k ? 'var(--gold)' : undefined, boxShadow: d.hook_choice === k ? '0 0 0 1px var(--gold)' : undefined }}>
+              <div className="row between"><Badge>{h.pattern}</Badge>{d.hook_choice === k ? <Badge s="pass">in use</Badge> : <button className="btn sm" onClick={() => pickHook(k)}>Use this hook</button>}</div>
+              <div style={{ fontWeight: 600, margin: '6px 0' }}>{h.spoken}</div>
+              <div className="small">On screen: <b>{h.on_screen}</b></div>
+              <div className="small muted" style={{ marginTop: 4 }}>{h.why}</div>
+              {h.inspired_by && <div className="small dim" style={{ marginTop: 4 }}>Adapted from <a href={h.inspired_by.url} target="_blank">{(h.inspired_by.title || 'a top video').slice(0, 60)}</a>{h.inspired_by.views ? ` · ${Number(h.inspired_by.views).toLocaleString()} views` : ''}{h.inspired_by.outlier ? ` · beat its channel ${h.inspired_by.outlier}×` : ''}</div>}
+            </div>)}</div></div>}
           <div className="note" style={{ marginTop: 12 }}>
             <div className="row between"><b>Platform guidelines (Douyin, WeChat Channels, TikTok, Instagram, Facebook, YouTube)</b>
               {g ? <Badge s={g.passed ? 'pass' : 'fail'}>{g.passed ? 'passed' : g.checked ? 'fix before approval' : 'not checked'}</Badge> : <span className="small dim">checked when you approve</span>}</div>

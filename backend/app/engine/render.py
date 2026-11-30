@@ -212,7 +212,7 @@ def _mix_audio(fc, inputs, n, base, au, res, cta, total, music_path, sfx_paths, 
     mix = ["[voice]"]
     if au.get("music") == "library":
         mpath = au.get("music_path")
-    elif au.get("music") == "generated_pad":
+    elif au.get("music") in ("generated_pad", "auto"):
         mpath = music_path or sfx_paths.get("generated_pad")  # default music from Settings, else generated pad
     else:
         mpath = None

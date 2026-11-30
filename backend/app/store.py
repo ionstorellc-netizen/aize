@@ -25,7 +25,7 @@ DEFAULT_PREFERENCES = {
                "preset": "medium", "acodec": "aac", "abitrate": "192k"},
     "broll": {"prefer": ["library", "pexels", "generated"], "allow_generated_graphics": True,
               "avoid_repeat": True},
-    "audio": {"music": "generated_pad", "music_asset_id": None},
+    "audio": {"music": "generated_pad", "music_asset_id": None, "auto_music": True},  # auto: best royalty-free track per video
     "require_final_approval": True,
     "default_style_id": "default",     # editing reference used when none is picked
     "keep_every_word": True,           # never cut, trim or remove pauses from the speech (own recordings and AI avatar)

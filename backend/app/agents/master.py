@@ -437,14 +437,27 @@ def _music_path(prefs):
     return None
 
 
+def _auto_music(ctx, edl, style):
+    """Pick the best copyright-safe music for this video (your Music library, else a studio-made beat)."""
+    from . import music
+    words = " ".join(w.get("w", "") for ph in edl.get("subtitles", []) for w in ph.get("words", []))
+    if not words and ctx.data().get("script_id"):
+        with SessionLocal() as s:
+            sc = s.get(Script, ctx.data()["script_id"])
+            words = json.dumps(sc.data, ensure_ascii=False) if sc else ""
+    return music.pick_for(edl, style, category=ctx.project().category or "", script_text=words,
+                          project_id=ctx.pid, language=project_language(ctx.pid), log=ctx.log)
+
+
 def st_audio_render(ctx):
     style, prefs = project_style(ctx), get_setting("preferences")
     edl = ctx.data()["edl"]
     out = ctx.dir / "master.mp4"
     own = ctx.project().avatar_mode == "own_recording"
     edl.setdefault("audio", {})["original"] = own  # your own video: voice untouched, music/effects added underneath
+    mpath = _auto_music(ctx, edl, style)
     ctx.update(edl=edl)
-    R.render(edl, style, ctx.dir, out, preview=False, music_path=_music_path(prefs), log=ctx.log,
+    R.render(edl, style, ctx.dir, out, preview=False, music_path=mpath, log=ctx.log,
              crf=prefs["export"].get("crf", 18), preset=prefs["export"].get("preset", "medium"))
     from ..util import loudness
     ld = loudness(out)
@@ -664,8 +677,10 @@ def _execute(job_id, kind, pid, payload):
     elif kind == "preview":
         ctx = Ctx(pid, job_id)
         edl = ctx.data()["edl"]
+        mpath = _auto_music(ctx, edl, project_style(ctx))
+        ctx.update(edl=edl)
         R.render(edl, project_style(ctx), ctx.dir, ctx.dir / "preview.mp4", preview=True,
-                 music_path=_music_path(get_setting("preferences")), log=ctx.log)
+                 music_path=mpath, log=ctx.log)
         ctx.update(preview_rendered_at=time.time())
     else:
         raise StageError(f"unknown job kind {kind}")

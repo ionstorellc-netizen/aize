@@ -113,6 +113,72 @@ def ambient_pad(seconds=75.0):
     return y / np.abs(y).max() * 0.8
 
 
+def beat_bed(bpm=110, mood="upbeat", seconds=64.0):
+    """A simple studio-composed music bed with drums, bass and chords at the given tempo.
+    mood changes the feel: energetic (four-on-the-floor), upbeat (pop), chill (lo-fi), emotional (piano-like,
+    no drums), dramatic (low pulse), chinese (pentatonic pluck melody)."""
+    n = int(seconds * SR)
+    t = np.arange(n) / SR
+    y = np.zeros(n)
+    beat = 60.0 / bpm
+    bar = beat * 4
+    minor = mood in ("emotional", "dramatic", "chill")
+    prog = ([[220.0, 261.63, 329.63], [174.61, 220.0, 261.63], [130.81, 164.81, 196.0], [196.0, 246.94, 293.66]]
+            if minor else [[261.63, 329.63, 392.0], [196.0, 246.94, 293.66], [220.0, 261.63, 329.63], [174.61, 220.0, 261.63]])
+
+    def place(sig, at, gain=1.0):
+        s = int(at * SR)
+        if s >= n:
+            return
+        e = min(n, s + len(sig))
+        y[s:e] += gain * sig[: e - s]
+
+    def tone(f, d, decay=3.0, harm=0.3):
+        k = int(d * SR)
+        tt = np.arange(k) / SR
+        return (np.sin(2 * np.pi * f * tt) + harm * np.sin(4 * np.pi * f * tt)) * np.exp(-tt * decay) * _env(k, 0.01, 0.05)
+
+    kick = impact(0.35) * 0.9
+    hat = _noise(int(0.05 * SR), 21) * np.exp(-np.arange(int(0.05 * SR)) / SR * 90)
+    hat = hat - _sweep_filter(hat, 3000, 3000)
+    snare = _noise(int(0.18 * SR), 23) * np.exp(-np.arange(int(0.18 * SR)) / SR * 22) * 0.6
+    nbars = int(seconds / bar) + 1
+    penta = [523.25, 587.33, 659.25, 783.99, 880.0]
+    rng = np.random.default_rng(bpm)
+    for b in range(nbars):
+        ch = prog[b % 4]
+        t0 = b * bar
+        # chords
+        pad = sum(tone(f, bar, decay=0.6 if mood != "chill" else 0.4, harm=0.15) for f in ch) / 3
+        place(pad, t0, 0.35 if mood != "emotional" else 0.55)
+        # bass
+        for q in range(4 if mood in ("energetic", "upbeat") else 2):
+            place(tone(ch[0] / 2, beat * 0.9, decay=4, harm=0.5), t0 + q * beat * (4 / (4 if mood in ("energetic", "upbeat") else 2)), 0.5)
+        if mood == "emotional":
+            for q in range(8):  # gentle arpeggio
+                place(tone(ch[q % 3] * 2, beat, decay=3.5, harm=0.1), t0 + q * beat / 2, 0.22)
+            continue
+        if mood == "chinese":
+            for q in range(8):
+                if rng.random() < 0.7:
+                    place(tone(penta[rng.integers(0, 5)], beat * 0.6, decay=7, harm=0.6), t0 + q * beat / 2, 0.25)
+        for q in range(4):
+            tb = t0 + q * beat
+            if mood == "energetic" or q in (0, 2) or (mood == "dramatic" and q == 0):
+                if not (mood == "dramatic" and q == 2):
+                    place(kick, tb, 0.8)
+            if q in (1, 3) and mood in ("energetic", "upbeat", "chinese", "chill"):
+                place(snare, tb, 0.5 if mood != "chill" else 0.3)
+            if mood != "dramatic":
+                place(hat, tb + beat / 2, 0.25)
+                if mood == "energetic":
+                    place(hat, tb, 0.15)
+    if mood == "chill":
+        y = _sweep_filter(y, 2500, 2500) * 1.4  # warmer, lo-fi
+    y += 0.01 * _noise(n, 31)
+    return y / (np.abs(y).max() + 1e-9) * 0.8
+
+
 SFX = {"whoosh": whoosh, "click": click, "pop": pop, "impact": impact, "notify": notify}
 
 

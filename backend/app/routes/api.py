@@ -823,13 +823,14 @@ def assets(kind: str | None = None, mine: bool = False):
         return [{"id": a.id, "kind": a.kind, "name": a.name, "tags": a.tags, "source": a.source, "license": a.license,
                  "source_url": a.source_url, "duration": a.duration, "width": a.width, "height": a.height,
                  "project_id": a.project_id, "url": media_url(a.path), "created_at": a.created_at.isoformat(),
-                 "description": (a.meta or {}).get("description", "")}
+                 "description": (a.meta or {}).get("description", ""),
+                 "mood": (a.meta or {}).get("mood"), "bpm": (a.meta or {}).get("bpm")}
                 for a in q.order_by(Asset.id.desc()).limit(500)]
 
 
 @r.post("/assets")
 async def upload_asset(file: UploadFile = File(...), kind: str = Form("broll"), tags: str = Form(""),
-                       license: str = Form("Own footage")):
+                       license: str = Form("Own footage"), mood: str = Form("")):
     if kind not in ("broll", "image", "music"):
         raise HTTPException(400)
     name = Path(file.filename or "upload").name
@@ -846,6 +847,11 @@ async def upload_asset(file: UploadFile = File(...), kind: str = Form("broll"), 
         a = Asset(kind=kind, path=str(dest), name=Path(name).stem.replace("_", " "),
                   tags=[t.strip().lower() for t in tags.split(",") if t.strip()], source="upload", license=license,
                   duration=info["duration"] or None, width=v.get("width"), height=v.get("height"))
+        if kind == "music":
+            from ..agents import music as M
+            if mood in M.MOODS and mood not in a.tags:
+                a.tags = a.tags + [mood]
+            M.track_info(a, s)  # measure tempo + mood once so auto-pick can use it
         s.add(a)
         s.commit()
         aid = a.id
@@ -880,6 +886,9 @@ def patch_asset(aid: int, body: AssetPatch):
             a.name = body.name
         if body.tags is not None:
             a.tags = [t.lower() for t in body.tags]
+            if a.kind == "music":
+                from ..agents import music as M
+                M.track_info(a, s)  # a mood tag you set wins over the guess
         s.commit()
     return {"ok": True}
 

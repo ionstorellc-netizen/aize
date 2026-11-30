@@ -64,6 +64,9 @@ export function Modal({ onClose, children, title, wide }) {
 
 export function Err({ e }) { return e ? <div className="err">{e}</div> : null }
 
+export const LANGS = [['roman_urdu', 'Roman Urdu'], ['english', 'English'], ['mandarin', 'Chinese 中文']]
+export const LANG_NAME = Object.fromEntries(LANGS)
+
 export const CATEGORIES = ['Amazon', 'Shopify', 'China Sourcing', 'China Life', 'China Buying', 'China Travel', 'Chinese Food', 'AI Automation', 'Product Hunting', 'E-commerce News', 'Business Case Studies', 'Tutorials']
 export const MARKETS = [['SA', 'Saudi Arabia'], ['AE', 'UAE'], ['US', 'USA'], ['GB', 'UK'], ['CA', 'Canada'], ['AU', 'Australia'], ['JP', 'Japan']]
 

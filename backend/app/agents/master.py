@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..config import PROJECTS_DIR, REFERENCES_DIR, WORKER_THREADS
 from ..db import SessionLocal, Project, Stage, Job, Script, Idea, ResearchRun, Asset, now
-from ..store import get_setting, video_language
+from ..store import get_setting, video_language, use_language, LANGS
 from .. import styles as S
 from ..providers import claude, heygen, youtube
 from ..engine import transcribe as T, edl as E, render as R
@@ -170,7 +170,8 @@ def st_script(ctx):
         with SessionLocal() as s:
             i = s.get(Idea, d["idea_id"])
             idea = {"id": i.id, **(i.data or {})} if i else None
-    sid = content.generate_script(idea=idea, topic=p.topic or p.title, project_id=p.id, log=ctx.log)
+    sid = content.generate_script(idea=idea, topic=p.topic or p.title, project_id=p.id, log=ctx.log,
+                                  language=video_language())  # the project's language
     ctx.update(script_id=sid)
     return f"Script #{sid} generated", {"script_id": sid}
 
@@ -550,7 +551,27 @@ def _ensure_stages(pid):
         s.commit()
 
 
+def project_language(pid):
+    """The project's own language (chosen when it was made, or taken from its script / idea), else Settings."""
+    with SessionLocal() as s:
+        p = s.get(Project, pid)
+        d = (p.data or {}) if p else {}
+        lang = d.get("language")
+        if lang not in LANGS and d.get("script_id"):
+            sc = s.get(Script, d["script_id"])
+            lang = (sc.data or {}).get("language") if sc else None
+        if lang not in LANGS and d.get("idea_id"):
+            i = s.get(Idea, d["idea_id"])
+            lang = (i.data or {}).get("language") if i else None
+    return lang if lang in LANGS else video_language()
+
+
 def run_pipeline(pid, job_id=None):
+    with use_language(project_language(pid)):
+        return _run_pipeline(pid, job_id)
+
+
+def _run_pipeline(pid, job_id=None):
     _ensure_stages(pid)
     ctx = Ctx(pid, job_id)
     _set_project(pid, status="running")
@@ -627,10 +648,10 @@ def _execute(job_id, kind, pid, payload):
         research.run(payload["run_id"], log=lambda m: _job_log(job_id, m))
     elif kind == "ideas":
         content.generate_ideas(payload.get("topic", ""), payload.get("research_run_id"), payload.get("category"),
-                               payload.get("n", 10), log=lambda m: _job_log(job_id, m))
+                               payload.get("n", 10), log=lambda m: _job_log(job_id, m), language=payload.get("language"))
     elif kind == "script":
         sid = content.generate_script(idea=payload.get("idea"), topic=payload.get("topic", ""),
-                                      project_id=pid, notes=payload.get("notes", ""))
+                                      project_id=pid, notes=payload.get("notes", ""), language=payload.get("language"))
         if pid:
             Ctx(pid).update(script_id=sid)
         _job_log(job_id, f"script #{sid} created")

@@ -44,7 +44,7 @@ def ser_project(p: Project, full=False):
                        "finished_at": s.finished_at.isoformat() if s.finished_at else None} for s in p.stages],
            "script_id": d.get("script_id"), "idea_id": d.get("idea_id"), "research_run_id": d.get("research_run_id"),
            "recording_asset_id": d.get("recording_asset_id"), "style_id": d.get("style_id"),
-           "broll_source": d.get("broll_source")}
+           "broll_source": d.get("broll_source"), "language": master.project_language(p.id)}
     pdir = project_dir(p.id)
     exp = pdir / "export"
     mp4s = list(exp.glob("*.mp4")) if exp.exists() else []
@@ -284,6 +284,7 @@ class IdeasIn(BaseModel):
     research_run_id: int | None = None
     category: str | None = None
     n: int = 10
+    language: str | None = None  # roman_urdu | english | mandarin; empty = Settings
 
 
 @r.post("/ideas/generate")
@@ -353,6 +354,7 @@ class ScriptGen(BaseModel):
     topic: str = ""
     project_id: int | None = None
     notes: str = ""
+    language: str | None = None  # empty = the idea's language, else Settings
 
 
 @r.post("/scripts/generate")
@@ -364,19 +366,21 @@ def gen_script(body: ScriptGen):
         with SessionLocal() as s:
             i = s.get(Idea, body.idea_id)
             idea = {"id": i.id, **(i.data or {})}
-    return {"job_id": enqueue("script", project_id=body.project_id, idea=idea, topic=body.topic, notes=body.notes)}
+    return {"job_id": enqueue("script", project_id=body.project_id, idea=idea, topic=body.topic, notes=body.notes,
+                              language=body.language)}
 
 
 class ScriptManual(BaseModel):
     title: str
     text: str
     project_id: int | None = None
+    language: str | None = None
 
 
 @r.post("/scripts")
 def new_script(body: ScriptManual):
     from ..agents.content import manual_script
-    sid = manual_script(body.title, body.text, body.project_id)
+    sid = manual_script(body.title, body.text, body.project_id, body.language)
     if body.project_id:
         master.Ctx(body.project_id).update(script_id=sid)
     return {"id": sid}
@@ -475,6 +479,7 @@ class ProjectIn(BaseModel):
     research_run_id: int | None = None
     style_id: str | None = None  # empty = ask me before editing
     broll_source: str | None = None  # stock | mine | mix; empty = ask me
+    language: str | None = None  # empty = the script's / idea's language, else Settings
     auto_start: bool = True
 
 
@@ -501,6 +506,8 @@ def create_project(body: ProjectIn):
             data["style_id"] = body.style_id
         if body.broll_source in master.BROLL_SOURCES:
             data["broll_source"] = body.broll_source
+        if body.language in ("roman_urdu", "english", "mandarin"):
+            data["language"] = body.language
         p = Project(title=body.title, topic=body.topic, category=body.category, avatar_mode=body.avatar_mode, data=data)
         master.create_stages(p)
         s.add(p)

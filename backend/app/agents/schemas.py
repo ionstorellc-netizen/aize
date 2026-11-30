@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 Category = Literal["Amazon", "Shopify", "China Sourcing", "AI Automation", "Product Hunting",
-                   "E-commerce News", "Business Case Studies", "Tutorials"]
+                   "E-commerce News", "Business Case Studies", "Tutorials", "China Life", "China Buying", "China Travel", "Chinese Food"]
 
 
 class OpportunityScores(BaseModel):

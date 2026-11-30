@@ -2,7 +2,7 @@
 import json
 import re
 
-from ..store import video_language, get_setting
+from ..store import video_language, get_setting, use_language
 from ..db import SessionLocal, Idea, Script, ResearchRun
 from ..providers import claude
 from ..util import StageError, has_non_roman, has_cjk
@@ -96,7 +96,19 @@ Be factually accurate; put any claim that needs checking (fees, numbers, policie
 Never claim fake results, earnings or fake screenshots."""
 
 
-def generate_ideas(topic="", research_run_id=None, category=None, n=10, log=print):
+LANG_RULE = {"roman_urdu": "Write every text field (title, topic, viral_hook, talking_points, why_it_matters, target_audience, "
+                          "cta) in Roman Urdu (Urdu in Latin letters), keeping English e-commerce terms in English.",
+             "english": "Write every text field in English.",
+             "mandarin": "Write every text field (title, topic, viral_hook, talking_points, why_it_matters, target_audience, "
+                         "cta) in Simplified Chinese (简体中文)."}
+
+
+def generate_ideas(topic="", research_run_id=None, category=None, n=10, log=print, language=None):
+    with use_language(language):
+        return _generate_ideas(topic, research_run_id, category, n, log)
+
+
+def _generate_ideas(topic="", research_run_id=None, category=None, n=10, log=print):
     if not claude.configured():
         raise StageError("Idea generation needs Claude (add ANTHROPIC_API_KEY in Integrations).")
     ctx = {}
@@ -108,7 +120,7 @@ def generate_ideas(topic="", research_run_id=None, category=None, n=10, log=prin
                        "insights": rr.result.get("insights", {}),
                        "competitors": [{k: c.get(k) for k in ("name", "url", "followers", "top_videos")}
                                        for c in rr.result.get("competitors", [])[:20]]}
-    prompt = f"Generate {n} video ideas."
+    prompt = f"Generate {n} video ideas. {LANG_RULE[video_language()]} The category value stays one of the given English names."
     if category in CHINA_CATEGORIES or _china(topic):
         prompt += "\n" + CHINA_TOPICS
     if topic:
@@ -126,6 +138,7 @@ def generate_ideas(topic="", research_run_id=None, category=None, n=10, log=prin
         for i in res.ideas:
             d = i.model_dump()
             d["competitor_inspiration_urls"] = [u for u in d["competitor_inspiration_urls"] if u in valid]
+            d["language"] = video_language()
             row = Idea(title=i.title, category=i.category, data=d, research_run_id=research_run_id)
             s.add(row)
             s.flush()
@@ -156,7 +169,19 @@ engagement bait - end with a genuine question or 'follow for part 2' instead; no
 respect privacy (do not name private people or shops in a negative way)."""
 
 
-def generate_script(idea=None, topic="", project_id=None, notes="", log=print):
+def generate_script(idea=None, topic="", project_id=None, notes="", log=print, language=None):
+    """language: the script's language; defaults to the idea's language, then the project's, then Settings."""
+    lang = language or (idea or {}).get("language")
+    if lang not in ("roman_urdu", "english", "mandarin") and project_id:
+        from ..db import Project
+        with SessionLocal() as s:
+            p = s.get(Project, project_id)
+            lang = ((p.data or {}).get("language") if p else None)
+    with use_language(lang):
+        return _generate_script(idea, topic, project_id, notes, log)
+
+
+def _generate_script(idea=None, topic="", project_id=None, notes="", log=print):
     if not claude.configured():
         raise StageError("Script generation needs Claude. Add ANTHROPIC_API_KEY, or write the script manually in Script Studio.")
     brief = {"topic": topic}
@@ -191,6 +216,7 @@ def generate_script(idea=None, topic="", project_id=None, notes="", log=print):
         from .compliance import check_script
         check = check_script(d, project_id=project_id, log=log)
     d["guidelines"] = check
+    d["language"] = video_language()
     d["spoken_full"] = " ".join(sc.spoken for sc in out.scenes)
     d["word_count"] = word_count(d["spoken_full"])
     d["estimated_duration_s"] = estimate_seconds(d["spoken_full"])
@@ -202,12 +228,14 @@ def generate_script(idea=None, topic="", project_id=None, notes="", log=print):
         return row.id
 
 
-def manual_script(title, text, project_id=None):
+def manual_script(title, text, project_id=None, language=None):
     sentences = [x.strip() for x in re.split(r"(?<=[.?!])\s+|(?<=[。？！])", text.strip()) if x.strip()]
     d = {"title": title, "spoken_full": text.strip(), "scenes": [
         {"start_s": 0, "end_s": 0, "purpose": "value", "spoken": s_, "broll_queries": [], "visual_direction": "", "sfx": ""}
         for s_ in sentences], "hook_variations": [], "cta": "", "cta_keyword": "", "hook_title": "", "hook_subtitle": "",
-        "keywords": [], "fact_check_notes": [], "subtitle_transcript": sentences}
+        "keywords": [], "fact_check_notes": [], "subtitle_transcript": sentences,
+        "language": language if language in ("roman_urdu", "english", "mandarin") else
+        ("mandarin" if has_cjk(text) else video_language())}
     d["word_count"] = word_count(text)
     d["estimated_duration_s"] = estimate_seconds(text)
     with SessionLocal() as s:

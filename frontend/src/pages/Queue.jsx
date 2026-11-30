@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { toast } from '../lib.jsx'
+import { LANG_NAME } from '../lib.jsx'
 import { api, act, useApi, Badge, Stages, ago, StyleCard, Modal } from '../lib.jsx'
 
 const OWN_LABELS = { avatar_generation: 'Your recording', audio_mixing: 'Final render (your voice + music)' }
@@ -43,7 +44,7 @@ export default function Queue() {
         {(list.data || []).length === 0 && <div className="empty">No projects yet.</div>}
         {(list.data || []).map(x => <div key={x.id} onClick={() => nav('/queue/' + x.id)} style={{ padding: 10, borderRadius: 10, cursor: 'pointer', background: +pid === x.id ? 'var(--panel2)' : '' }}>
           <div className="row between"><b>{x.title}</b><Badge s={x.status} /></div>
-          <div className="small dim" style={{ margin: '2px 0 8px' }}>#{x.id} · {x.avatar_mode === 'heygen' ? 'AI avatar' : 'own recording'} · {ago(x.updated_at)}</div>
+          <div className="small dim" style={{ margin: '2px 0 8px' }}>#{x.id} · {x.avatar_mode === 'heygen' ? 'AI avatar' : 'own recording'}{x.language ? ' · ' + LANG_NAME[x.language] : ''} · {ago(x.updated_at)}</div>
           <Stages stages={x.stages} /></div>)}
       </div>
       {!P ? <div className="empty">Select a project.</div> : <div className="col">

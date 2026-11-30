@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
-import { api, act, useApi, Badge, useJob, Modal, Err } from '../lib.jsx'
+import { api, act, useApi, Badge, useJob, Modal, Err, LANGS, LANG_NAME } from '../lib.jsx'
 import NewProject from './NewProject.jsx'
 
 const WPS = 2.6
@@ -17,8 +17,8 @@ export default function Scripts() {
   const [dirty, setDirty] = useState(false)
   const [genOpen, setGenOpen] = useState(sp.get('new') === '1')
   const [manualOpen, setManualOpen] = useState(false)
-  const [gen, setGen] = useState({ topic: '', notes: '' })
-  const [man, setMan] = useState({ title: '', text: '' })
+  const [gen, setGen] = useState({ topic: '', notes: '', language: '' })
+  const [man, setMan] = useState({ title: '', text: '', language: '' })
   const [proj, setProj] = useState(false)
   const job = useJob(() => list.reload())
   useEffect(() => { if (sp.get('job')) job.start(+sp.get('job')) }, [])
@@ -39,8 +39,9 @@ export default function Scripts() {
   useEffect(() => { if (cur && !dirty) setDraft(JSON.parse(JSON.stringify(cur))) }, [cur?.data?.guidelines])
   const save = async () => { await act(() => api('/scripts/' + sel, { method: 'PUT', body: { title: draft.title, data: draft.data } }), 'Saved (status reset to draft)'); setDirty(false); list.reload() }
   const approve = async () => { if (dirty) await save(); await act(() => api(`/scripts/${sel}/approve`, { method: 'POST' }), 'Script approved'); list.reload() }
-  const generate = async () => { const r = await act(() => api('/scripts/generate', { method: 'POST', body: gen }), 'Writing script…'); setGenOpen(false); job.start(r.job_id) }
-  const manual = async () => { const r = await act(() => api('/scripts', { method: 'POST', body: man }), 'Script saved'); setManualOpen(false); await list.reload(); setSel(null) }
+  const defLang = (prefsApi.data?.language === 'auto' ? 'english' : prefsApi.data?.language) || 'roman_urdu'
+  const generate = async () => { const r = await act(() => api('/scripts/generate', { method: 'POST', body: { ...gen, language: gen.language || defLang } }), 'Writing script…'); setGenOpen(false); job.start(r.job_id) }
+  const manual = async () => { const r = await act(() => api('/scripts', { method: 'POST', body: { ...man, language: man.language || defLang } }), 'Script saved'); setManualOpen(false); await list.reload(); setSel(null) }
   return <div className="page">
     <div className="head"><div><h1>Script <em>Studio</em></h1><p>{dLo}–{dHi} second scripts (Settings → duration) in your video language: hook, problem, value, payoff, CTA. Every script must pass Douyin, WeChat Channels, TikTok, Instagram, Facebook and YouTube guidelines before it can be approved.</p></div>
       <div className="row"><button className="btn" onClick={() => setManualOpen(true)}>Write manually</button>
@@ -50,7 +51,7 @@ export default function Scripts() {
       <div className="card" style={{ padding: 8, alignSelf: 'start' }}>
         {(list.data || []).length === 0 && <div className="empty">No scripts yet.</div>}
         {(list.data || []).map(s => <div key={s.id} onClick={() => pick(s)} style={{ padding: 10, borderRadius: 10, cursor: 'pointer', background: sel === s.id ? 'var(--panel2)' : '' }}>
-          <div style={{ fontWeight: 600 }}>{s.title}</div><div className="row small dim">#{s.id} <Badge s={s.status} /> {s.data?.estimated_duration_s}s · {s.source}</div></div>)}
+          <div style={{ fontWeight: 600 }}>{s.title}</div><div className="row small dim">#{s.id} <Badge s={s.status} /> {s.data?.estimated_duration_s}s · {s.source}{s.data?.language ? ' · ' + LANG_NAME[s.data.language] : ''}</div></div>)}
       </div>
       {d ? <div className="col">
         <div className="card">
@@ -98,15 +99,17 @@ export default function Scripts() {
       </div> : <div className="empty">Select or create a script.</div>}
     </div>
     {genOpen && <Modal title="Generate script with Claude" onClose={() => setGenOpen(false)}>
+      <div className="field"><label>Language</label><select value={gen.language || defLang} onChange={e => setGen({ ...gen, language: e.target.value })}>{LANGS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
       <div className="field"><label>Topic</label><textarea value={gen.topic} onChange={e => setGen({ ...gen, topic: e.target.value })} placeholder="e.g. Yiwu market mein pehli dafa sourcing karne walon ki 3 galtiyan" /></div>
       <div className="field"><label>Extra notes (facts to include, angle, offer)</label><textarea value={gen.notes} onChange={e => setGen({ ...gen, notes: e.target.value })} /></div>
       <div className="dim small" style={{ marginBottom: 10 }}>Tip: generate from an approved idea in Content Ideas to include research context.</div>
       <button className="btn primary" disabled={!gen.topic} onClick={generate}>Generate</button></Modal>}
     {manualOpen && <Modal title="Write script manually" onClose={() => setManualOpen(false)}>
       <div className="field"><label>Title</label><input value={man.title} onChange={e => setMan({ ...man, title: e.target.value })} /></div>
-      <div className="field"><label>Spoken script in Roman Urdu (each sentence becomes a scene)</label><textarea rows={10} value={man.text} onChange={e => setMan({ ...man, text: e.target.value })} /></div>
+      <div className="field"><label>Language</label><select value={man.language || defLang} onChange={e => setMan({ ...man, language: e.target.value })}>{LANGS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+      <div className="field"><label>Spoken script (each sentence becomes a scene)</label><textarea rows={10} value={man.text} onChange={e => setMan({ ...man, text: e.target.value })} /></div>
       <div className="dim small" style={{ marginBottom: 10 }}>{man.text.split(/\s+/).filter(Boolean).length} words · ~{(man.text.split(/\s+/).filter(Boolean).length / WPS).toFixed(0)}s</div>
       <button className="btn primary" disabled={!man.title || !man.text} onClick={manual}>Save script</button></Modal>}
-    {proj && <NewProject preset={{ title: draft.title, topic: draft.title, script_id: String(sel) }} onClose={() => setProj(false)} onCreated={id => nav('/queue/' + id)} />}
+    {proj && <NewProject preset={{ title: draft.title, topic: draft.title, script_id: String(sel), language: draft.data?.language || '' }} onClose={() => setProj(false)} onCreated={id => nav('/queue/' + id)} />}
   </div>
 }

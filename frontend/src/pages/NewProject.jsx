@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, act, Modal, useApi, CATEGORIES } from '../lib.jsx'
+import { api, act, Modal, useApi, CATEGORIES, LANGS } from '../lib.jsx'
 
 export default function NewProject({ onClose, onCreated, preset = {} }) {
   const ideas = useApi('/ideas?status=approved')
@@ -9,7 +9,11 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
   const styles = useApi('/styles')
   const heygenOk = integ.data?.find(i => i.key === 'heygen')?.state === 'connected'
   const [f, setF] = useState({ title: '', topic: '', category: 'Amazon', avatar_mode: heygenOk ? 'heygen' : 'own_recording',
-    idea_id: '', script_id: '', research_run_id: '', style_id: '', broll_source: '', ...preset })
+    idea_id: '', script_id: '', research_run_id: '', style_id: '', broll_source: '', language: '', ...preset })
+  const prefs = useApi('/settings/preferences')
+  const pickedLang = f.language || (scripts.data || []).find(s => String(s.id) === String(f.script_id))?.data?.language
+    || (ideas.data || []).find(i => String(i.id) === String(f.idea_id))?.data?.language
+    || (prefs.data?.language === 'auto' ? 'english' : prefs.data?.language) || 'roman_urdu'
   const [file, setFile] = useState(null)
   const [busy, setBusy] = useState(false)
   const set = (k, v) => setF(x => ({ ...x, [k]: v }))
@@ -17,7 +21,7 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
     setBusy(true)
     try {
       const body = { ...f, idea_id: f.idea_id ? +f.idea_id : null, script_id: f.script_id ? +f.script_id : null,
-        research_run_id: f.research_run_id ? +f.research_run_id : null, style_id: f.style_id || null, broll_source: f.broll_source || null, title: f.title || f.topic || 'Untitled video', auto_start: !file }
+        research_run_id: f.research_run_id ? +f.research_run_id : null, style_id: f.style_id || null, broll_source: f.broll_source || null, language: pickedLang, title: f.title || f.topic || 'Untitled video', auto_start: !file }
       const { id } = await act(() => api('/projects', { method: 'POST', body }), 'Project created')
       if (file) {
         const fd = new FormData(); fd.append('file', file)
@@ -31,6 +35,7 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
     <div className="field"><label>Title</label><input value={f.title} onChange={e => set('title', e.target.value)} placeholder="e.g. Yiwu market: 3 mistakes new sellers make" /></div>
     <div className="field"><label>Topic or request (leave empty and pick an approved idea, or run research first)</label>
       <textarea value={f.topic} onChange={e => set('topic', e.target.value)} placeholder="What should this video teach?" /></div>
+    <div className="field"><label>Language (script, voice, subtitles and every step of this video)</label><select value={pickedLang} onChange={e => set('language', e.target.value)}>{LANGS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
     <div className="grid g2">
       <div className="field"><label>Category</label><select value={f.category} onChange={e => set('category', e.target.value)}>{CATEGORIES.map(c => <option key={c}>{c}</option>)}</select></div>
       <div className="field"><label>Presenter source</label><select value={f.avatar_mode} onChange={e => set('avatar_mode', e.target.value)}>

@@ -120,28 +120,40 @@ def _timeline_segments(islands, pad, tl, framings, pattern):
 
 
 def _place_on_timeline(edl, tl, total, broll_plan, style, tmap, tinv, kept_words, kw_list, hook_on):
-    """Lay the reference's B-roll slots and title moments over the new video (scaled to its length) and fill each
-    slot with the B-roll candidate whose sentence is closest in time."""
+    """Follow the reference's B-roll rhythm (how many clips, how long, box or full screen) and its title moments, but
+    show every clip exactly when the words it illustrates are spoken, and never put a title on top of a clip."""
     cta_fade = style["cta"].get("end_fade_s", 1.2)
     cands = []
     for it in broll_plan or []:
         t = tmap(it["src_t"])
         if t is not None:
             cands.append({**it, "_t": t})
-    used = set()
-    for slot in tl.get("broll", []):
-        s0, e0 = slot["s"] * total, min(slot["e"] * total, total - cta_fade * 0.5)
-        if e0 - s0 < 0.5:
+    # each clip appears when its words are spoken; the reference decides how many clips, how long and box/full screen
+    used, spans = set(), []
+    hook_end = (style["titles"]["duration_s"] + 0.2) if hook_on else 0.0
+    end_lim = total - cta_fade * 0.5
+    slots = sorted(tl.get("broll", []), key=lambda x: x["s"])
+    for slot in slots:
+        want = (slot["e"] - slot["s"]) * total
+        if want < 0.5:
             continue
-        free_c = [c for i, c in enumerate(cands) if i not in used]
-        if not free_c:
+        s_ref = slot["s"] * total
+        free_i = [i for i in range(len(cands)) if i not in used]
+        if not free_i:
             break
-        # prefer a clip about the sentence being spoken in the slot (anchor before/at the slot start)
-        best = min(range(len(cands)), key=lambda i: (i in used, abs(cands[i]["_t"] - s0) + (0.6 if cands[i]["_t"] > e0 else 0)))
-        if best in used:
-            break
-        used.add(best)
+        best = min(free_i, key=lambda i: abs(cands[i]["_t"] - s_ref))
         c = cands[best]
+        s0 = max(c["_t"] - 0.1, hook_end)
+        for a0, b0 in sorted(spans):  # don't run into a clip already placed
+            if s0 < b0 + 0.15 and s0 + 0.8 > a0:
+                s0 = b0 + 0.15
+        dur = max(1.2, min(want, 4.5))
+        nxt = [a0 for a0, b0 in spans if a0 > s0]
+        e0 = min(s0 + dur, end_lim, (min(nxt) - 0.15) if nxt else 1e9)
+        if e0 - s0 < 0.8 or s0 - c["_t"] > 1.2:  # no room near its words: skip rather than show it at the wrong moment
+            continue
+        used.add(best)
+        spans.append((s0, e0))
         src_t = tinv(s0 + 1e-3)
         if src_t is None:
             continue
@@ -149,7 +161,7 @@ def _place_on_timeline(edl, tl, total, broll_plan, style, tmap, tinv, kept_words
         edl["broll"].append({"id": _id(), "src_t": round(src_t, 3), "dur": round(e0 - s0, 2), "path": c["path"],
                              "media": c.get("media", "video"), "mode": mode, "label": c.get("label", ""),
                              "query": c.get("query", ""), "asset_id": c.get("asset_id"), "source": c.get("source", ""),
-                             "in": c.get("in", 0.0), "sentence": c.get("sentence", "")})
+                             "in": c.get("in", 0.0), "sentence": c.get("sentence", ""), "words": c.get("anchor_words", "")})
         edl["sfx"].append({"id": _id(), "src_t": round(src_t, 3), "kind": "whoosh" if mode == "full" else "pop"})
     # titles: the reference's big-title moments, worded from what is said at that moment
     lowered = [_norm(w["w"]) for w in kept_words]
@@ -177,9 +189,18 @@ def _place_on_timeline(edl, tl, total, broll_plan, style, tmap, tinv, kept_words
                 continue
             at = max(near, key=lambda i: len(_norm(kept_words[i]["w"])))
             label = kept_words[at]["w"].strip(",.?!")
+        if at is not None and word_t[at] is not None:
+            t = word_t[at]  # the title pops when its word is said
+        clash = lambda t0: any(t0 < b0 + 0.1 and t0 + 1.4 > a0 - 0.1 for a0, b0 in spans)
+        if clash(t):  # never on top of a B-roll picture: right after it if the word is still close, else leave it out
+            later = min((b0 + 0.12 for a0, b0 in spans if b0 + 0.12 > t and not clash(b0 + 0.12)), default=None)
+            if later is None or later - t > 1.5 or later > total - style["cta"]["duration_s"]:
+                continue
+            t = later
         src_t = tinv(t + 1e-3)
         if src_t is None:
             continue
+        spans.append((t, t + 1.4))
         edl["titles"].append({"id": _id(), "kind": "keyword", "src_t": round(src_t, 3), "dur": 1.4, "text": label, "sub": ""})
         edl["sfx"].append({"id": _id(), "src_t": round(src_t, 3), "kind": "click"})
 

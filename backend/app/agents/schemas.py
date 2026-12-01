@@ -93,6 +93,8 @@ class ScriptOut(BaseModel):
 
 class BrollPick(BaseModel):
     sentence_id: int
+    anchor_words: str = Field(default="", description="the exact 1-4 consecutive words copied from the sentence that "
+                              "this visual shows; the clip appears the moment they are spoken")
     queries: list[str]
     label: str = Field(description="2-4 word on-screen label for a typographic graphic if no footage fits")
     prefer_graphic: bool

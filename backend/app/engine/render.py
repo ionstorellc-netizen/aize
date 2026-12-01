@@ -305,6 +305,7 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
         seg_t.append((acc, acc + dd, max(1.0, float(sg.get("zoom", 1.0)))))
         acc += dd
     card_files, said = {}, set()
+    card_spans = []  # (start, end, bottom px of the box or None for full screen): titles must not overlap these
 
     def head_at(t0, t1):  # top of the head for the shots shown between t0 and t1 (None: face not found)
         return head_top(face, [z for a0, a1, z in seg_t if a0 < t1 and a1 > t0] or zooms, H)
@@ -382,6 +383,9 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
             else:
                 yexp = f"{y0}-50*max(0\\,1-(t-{t:.3f})/0.22)"
             fc.append(f"[{cur}][b{i}]overlay=x={x}:y='{yexp}':eof_action=pass:enable='between(t,{t:.3f},{t + d:.3f})'[vb{i}]")
+            card_spans.append((t, t + d, y0 + chei_b + 2 * pad))
+        if box is None:
+            card_spans.append((t, t + d, None))  # full screen
         cur = f"vb{i}"
 
     # subtitles
@@ -389,7 +393,12 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
     log(f"Captions placed with their bottom at {cap_bottom:.2f} of the height (clear of the face)")
     ass = None
     if not edl.get("subtitles_off"):
-        ass = write_ass(res, style, tmp / "subs.ass", W, H, bottom=cap_bottom)
+        sstyle = style
+        if edl.get("subtitles_off") is False and not style["subtitles"].get("enabled", True):
+            # you chose subtitles for this video: they are shown even when the editing reference had none
+            sstyle = {**style, "subtitles": {**style["subtitles"], "enabled": True}}
+            log("Showing your chosen subtitles (the editing reference itself has none)")
+        ass = write_ass(res, sstyle, tmp / "subs.ass", W, H, bottom=cap_bottom)
         fc.append(f"[{cur}]subtitles=filename='{ass}':fontsdir='{FONTS_DIR}'[vs]")
         cur = "vs"
     else:
@@ -397,6 +406,7 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
 
     # titles
     tcfg = style["titles"]
+    cta0 = res["cta"]["t"] if res.get("cta") else total
     for i, ti in enumerate(res["titles"]):
         t, d = ti["t"], min(ti["dur"], max(0.2, total - ti["t"]))
         png = tmp / f"title_{i}.png"
@@ -410,6 +420,28 @@ def render(edl, style, workdir: Path, out_path: Path, preview=False, music_path=
             y = int(H * tcfg["position_y_ratio"])
             if head is not None:  # keep title text above the head, never across the face or body
                 y = _above_head(png, y, head_at(t, t + d), H)
+        # never on top of a B-roll picture: go under the box if there is room above the head, else wait until it ends
+        from PIL import Image
+        bb = Image.open(png).getbbox() or (0, 0, 0, 0)
+        ok = False
+        for _ in range(4):
+            hit = [c for c in card_spans if c[0] < t + d and c[1] > t]
+            if not hit:
+                ok = True
+                break
+            if all(c[2] is not None for c in hit):
+                below = max(c[2] for c in hit) + int(0.01 * H) - bb[1]
+                limit = int(((head_at(t, t + d) if head is not None else 0.62) - 0.015) * H)
+                if max(y, below) + bb[3] <= limit:
+                    y, ok = max(y, below), True
+                    break
+            t = max(c[1] for c in hit) + 0.05
+            d = min(ti["dur"], cta0 - 0.1 - t)
+            if d < 0.6:
+                break
+        if not ok:
+            log(f"Title '{ti['text']}' left out: no free moment next to the B-roll")
+            continue
         inputs += ["-loop", "1", "-t", f"{d + 0.1:.3f}", "-i", str(png)]
         fc.append(f"[{n}:v]format=yuva420p,trim=duration={d:.3f},fade=t=in:st=0:d=0.1:alpha=1,"
                   f"fade=t=out:st={max(0, d - 0.15):.3f}:d=0.15:alpha=1,setpts=PTS+{t:.3f}/TB[t{i}]")

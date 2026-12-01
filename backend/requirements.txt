@@ -10,3 +10,4 @@ pillow>=10
 numpy>=1.26
 faster-whisper>=1.1
 python-dotenv>=1.0
+opencv-python-headless>=4.8,<5  # face position: keeps captions off the face

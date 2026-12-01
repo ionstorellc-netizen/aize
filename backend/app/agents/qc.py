@@ -4,7 +4,7 @@ from pathlib import Path
 
 from ..config import FFMPEG
 from ..providers import claude
-from ..util import probe, loudness, run, has_non_roman, ffmpeg
+from ..util import probe, loudness, run, has_non_roman, ffmpeg, StageError
 from ..engine.edl import resolved
 from .schemas import VisionQC
 
@@ -26,8 +26,9 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
     ok_res = v.get("width") == exp["width"] and v.get("height") == exp["height"]
     checks.append(_check("Aspect ratio / resolution", "pass" if ok_res else "fail",
                          f"{v.get('width')}x{v.get('height')} (9:16 {exp['width']}x{exp['height']} required)", critical=True))
-    checks.append(_check("Frame rate", "pass" if abs((v.get("fps") or 0) - exp["fps"]) < 0.5 else "fail",
-                         f"{v.get('fps')} fps", critical=True))
+    want_fps = (edl.get("canvas") or {}).get("fps") or exp["fps"]  # the edit's frame rate is what gets rendered
+    checks.append(_check("Frame rate", "pass" if abs((v.get("fps") or 0) - want_fps) < 0.5 else "fail",
+                         f"{v.get('fps')} fps (edit is {want_fps} fps)", critical=True))
     checks.append(_check("Export integrity (codecs)",
                          "pass" if v.get("codec") == "h264" and a.get("codec") == "aac" else "fail",
                          f"video {v.get('codec')}, audio {a.get('codec')}", critical=True))
@@ -38,10 +39,17 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
     # audio
     ld = loudness(master)
     tp, li = ld["true_peak_db"], ld["integrated_lufs"]
-    checks.append(_check("Audio clipping", "pass" if tp is not None and tp <= -0.5 else "fail",
-                         f"true peak {tp} dBTP", critical=True))
-    checks.append(_check("Audio loudness", "pass" if li is not None and -18 <= li <= -12 else "warn",
-                         f"{li} LUFS integrated (target about -14 to -16 for social)"))
+    orig = (edl.get("audio") or {}).get("original")
+    if orig:  # your own recording keeps its sound untouched, so these are only notes
+        checks.append(_check("Audio clipping", "pass" if tp is not None and tp <= -0.5 else "warn",
+                             f"true peak {tp} dBTP (original sound kept as recorded)"))
+        checks.append(_check("Audio loudness", "pass" if li is not None and -20 <= li <= -10 else "warn",
+                             f"{li} LUFS integrated (original sound kept as recorded)"))
+    else:
+        checks.append(_check("Audio clipping", "pass" if tp is not None and tp <= -0.5 else "fail",
+                             f"true peak {tp} dBTP", critical=True))
+        checks.append(_check("Audio loudness", "pass" if li is not None and -18 <= li <= -12 else "warn",
+                             f"{li} LUFS integrated (target about -14 to -16 for social)"))
     # black / frozen
     p = run([FFMPEG, "-hide_banner", "-i", str(master), "-vf", "blackdetect=d=0.4:pix_th=0.08", "-an", "-f", "null", "-"])
     blacks = [(float(s), float(e)) for s, e in re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", p.stderr)]
@@ -54,16 +62,16 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
                          "none" if not freezes else f"static sections at {freezes} s (check graphics/B-roll)"))
     # subtitles
     res = resolved(edl)
-    subs = res["subtitles"]
+    subs = [] if edl.get("subtitles_off") else res["subtitles"]
     non_roman = [w["w"] for ph in subs for w in ph["words"] if has_non_roman(w["w"])]
-    checks.append(_check("Roman Urdu script", "pass" if not non_roman else "fail",
+    checks.append(_check("Latin script", "pass" if not non_roman else "fail",
                          "all subtitle text is Latin script" if not non_roman else f"non-Roman words: {non_roman[:8]}", critical=True))
     bad_t = [ph for ph in subs if ph["t1"] - ph["t0"] < 0.2 or ph["t1"] > dur + 0.05]
     overl = sum(1 for x, y in zip(subs, subs[1:]) if y["t0"] < x["t1"] - 0.01)
     checks.append(_check("Subtitle timing", "pass" if not bad_t and not overl else "warn",
                          f"{len(subs)} captions, {len(bad_t)} too short/out of range, {overl} overlaps"))
-    low_conf = edl.get("_low_confidence_words", [])
-    checks.append(_check("Roman Urdu spelling", "warn" if low_conf else "pass",
+    low_conf = [] if edl.get("subtitles_off") else edl.get("_low_confidence_words", [])
+    checks.append(_check("Subtitle spelling", "warn" if low_conf else "pass",
                          f"{len(low_conf)} low-confidence words to review: {low_conf[:10]}" if low_conf else
                          "recogniser confidence OK" + (" (Claude-polished)" if edl.get("_subtitles_polished") else "")))
     # b-roll
@@ -87,6 +95,7 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
     else:
         checks.append(_check("Lip synchronisation", "manual", "AI avatar output: watch the preview to confirm lip sync"))
     # vision (Claude)
+    vq = None
     if claude.configured() and reference_frame and Path(reference_frame).exists():
         frames = []
         for i, t in enumerate([dur * 0.15, dur * 0.45, dur * 0.75]):
@@ -97,13 +106,19 @@ def run_qc(master: Path, edl, style, prefs, reference_frame: Path | None, avatar
                    claude.image_block(reference_frame)] + [claude.image_block(f) for f in frames] + [
                   {"type": "text", "text": "Is the main presenter in images 2-4 the same person as image 1 (ignore B-roll/graphics frames)? "
                                            "Is any third-party watermark/logo/creator handle visible? Is visual quality acceptable (sharp, well exposed, nothing broken)?"}]
-        vq = claude.structured("You are a strict video quality-control reviewer.", content, VisionQC,
-                               project_id=project_id, purpose="qc_vision", effort="low")
+        try:
+            vq = claude.structured("You are a strict video quality-control reviewer.", content, VisionQC,
+                                   project_id=project_id, purpose="qc_vision", effort="low")
+        except StageError as e:
+            vq = None
+            checks.append(_check("Avatar identity consistency", "manual", f"automatic check unavailable ({e}); watch the preview"))
+            checks.append(_check("Visual quality", "manual", "review the preview"))
+    if claude.configured() and reference_frame and Path(reference_frame).exists() and vq is not None:
         checks.append(_check("Avatar identity consistency", "pass" if vq.same_person_as_reference else "fail",
                              vq.identity_notes, critical=True))
         checks.append(_check("Watermarks (visual)", "fail" if vq.visible_third_party_watermark else "pass", vq.watermark_notes, critical=True))
         checks.append(_check("Visual quality", "pass" if vq.visual_quality_ok else "warn", vq.visual_notes))
-    else:
+    elif not (claude.configured() and reference_frame and Path(reference_frame).exists()):
         checks.append(_check("Avatar identity consistency", "manual",
                              "own recording of the configured presenter" if avatar_mode == "own_recording"
                              else "configure Claude for an automatic vision check, or confirm manually"))

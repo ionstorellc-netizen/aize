@@ -1,3 +1,5 @@
+import contextvars
+from contextlib import contextmanager
 """Persistent settings and encrypted server-side secrets."""
 import json
 import os
@@ -23,8 +25,13 @@ DEFAULT_PREFERENCES = {
                "preset": "medium", "acodec": "aac", "abitrate": "192k"},
     "broll": {"prefer": ["library", "pexels", "generated"], "allow_generated_graphics": True,
               "avoid_repeat": True},
-    "audio": {"music": "generated_pad", "music_asset_id": None},
+    "audio": {"music": "generated_pad", "music_asset_id": None, "auto_music": True},  # auto: best royalty-free track per video
     "require_final_approval": True,
+    "default_style_id": "default",     # editing reference used when none is picked
+    "keep_every_word": True,           # never cut, trim or remove pauses from the speech (own recordings and AI avatar)
+    "ask_style_each_video": True,      # pause before editing and ask which reference to copy + B-roll source
+    "broll_source_default": "mix",     # stock | mine | mix (used when not asking)
+    "heygen_engine": "avatar_iii",  # avatar_iii (cheaper) | avatar_iv | heygen-avatar-6 (newest)
     "whisper_prompt": "Toh dosto, aaj hum baat karenge Amazon FBA, private label, product hunting aur China sourcing ke baare mein. Agar aap business start karna chahte hain to yeh video zaroor dekhein.",
 }
 
@@ -53,6 +60,31 @@ def get_setting(key):
             for k, v in DEFAULT_PREFERENCES.items():
                 val.setdefault(k, deepcopy(v))
         return val
+
+
+LANGS = ("roman_urdu", "english", "mandarin")
+_LANG = contextvars.ContextVar("video_language", default=None)
+
+
+@contextmanager
+def use_language(lang):
+    """Within this block, video_language() is `lang` (the idea's, script's or project's own language)."""
+    tok = _LANG.set(lang if lang in LANGS else None)
+    try:
+        yield
+    finally:
+        _LANG.reset(tok)
+
+
+def video_language():
+    """'english', 'roman_urdu' or 'mandarin': the current idea/script/project's language, else Settings > Video
+    language. The old 'auto' value meant English-only videos."""
+    if _LANG.get() in LANGS:
+        return _LANG.get()
+    lang = get_setting("preferences").get("language", "roman_urdu")
+    if lang == "mandarin":
+        return "mandarin"
+    return "english" if lang in ("english", "auto") else "roman_urdu"
 
 
 def set_setting(key, value):

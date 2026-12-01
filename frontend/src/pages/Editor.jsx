@@ -26,6 +26,8 @@ export default function Editor() {
   const { pid } = useParams()
   const nav = useNavigate()
   const projects = useApi('/projects')
+  const prefsApi = useApi('/settings/preferences')
+  const maxDur = (prefsApi.data?.default_duration_s || prefsApi.data?.value?.default_duration_s || [30, 50])[1]
   const withEdit = (projects.data || []).filter(p => p.stages.find(s => s.name === 'video_editing' && s.status === 'completed'))
   const [edl, setEdl] = useState(null)
   const [hist, setHist] = useState({ past: [], future: [] })
@@ -97,7 +99,7 @@ export default function Editor() {
         <button className="btn primary" onClick={exportFinal}>Export final MP4</button>
       </div>
     </div>
-    {res.duration > 50.5 && <div className="note" style={{ marginBottom: 10 }}>The cut is {res.duration.toFixed(1)}s, over the 50s target. Delete or trim shots below.</div>}
+    {res.duration > maxDur + 0.5 && <div className="note" style={{ marginBottom: 10 }}>The cut is {res.duration.toFixed(1)}s, over the {maxDur}s target in Settings. Delete or trim shots below.</div>}
     <div className="grid" style={{ gridTemplateColumns: '300px 1fr 330px', alignItems: 'start' }}>
       <div className="card" style={{ padding: 12 }}>
         <div className="tabs" style={{ marginBottom: 8 }}>{['preview', 'master', 'source'].map(k => <button key={k} className={src === k ? 'on' : ''} onClick={() => setSrc(k)}>{k}</button>)}</div>
@@ -132,9 +134,11 @@ export default function Editor() {
 
         <div className="grid g3">
           <div className="card"><h3 style={{ marginBottom: 10 }}>Audio</h3>
-            <label>Music</label><select value={edl.audio.music === 'library' ? 'lib:' + edl.audio.music_asset_id : edl.audio.music} onChange={e => change(d => { const v = e.target.value; if (v.startsWith('lib:')) { d.audio.music = 'library'; d.audio.music_asset_id = +v.slice(4) } else { d.audio.music = v; d.audio.music_asset_id = null; d.audio.music_path = null } })}>
+            <label>Music</label><select value={edl.audio.music_locked ? (edl.audio.music === 'library' ? 'lib:' + edl.audio.music_asset_id : edl.audio.music) : 'auto'} onChange={e => change(d => { const v = e.target.value; if (v === 'auto') { d.audio.music = 'auto'; d.audio.music_locked = false; d.audio.music_auto = false; d.audio.music_asset_id = null; d.audio.music_path = null; return } d.audio.music_locked = true; d.audio.music_auto = false; d.audio.music_why = null; if (v.startsWith('lib:')) { d.audio.music = 'library'; d.audio.music_asset_id = +v.slice(4); d.audio.music_name = (music.data || []).find(m => m.id === +v.slice(4))?.name } else { d.audio.music = v; d.audio.music_asset_id = null; d.audio.music_path = null; d.audio.music_name = null } })}>
+              <option value="auto">Auto-pick best match{edl.audio.music_auto && edl.audio.music_name ? ': ' + edl.audio.music_name : ''}</option>
               <option value="generated_pad">Generated ambient pad</option><option value="none">No music</option>
               {(music.data || []).map(m => <option key={m.id} value={'lib:' + m.id}>{m.name}</option>)}</select>
+            {edl.audio.music_auto && edl.audio.music_why && <div className="small muted" style={{ marginTop: 4 }}>Why: {edl.audio.music_why}. Choose "Auto-pick" again and preview to get a different track.</div>}
             <label style={{ marginTop: 8 }}>Music level: {edl.audio.music_db} dB</label><input type="range" min="-40" max="-15" value={edl.audio.music_db} onChange={e => change(d => d.audio.music_db = +e.target.value)} />
             <label>SFX level: {edl.audio.sfx_db} dB</label><input type="range" min="-40" max="-12" value={edl.audio.sfx_db} onChange={e => change(d => d.audio.sfx_db = +e.target.value)} />
             <label>Voice loudness target: {edl.audio.voice_lufs} LUFS</label><input type="range" min="-20" max="-12" value={edl.audio.voice_lufs} onChange={e => change(d => d.audio.voice_lufs = +e.target.value)} />

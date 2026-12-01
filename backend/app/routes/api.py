@@ -17,6 +17,7 @@ from ..agents import master
 from ..agents.master import STAGES, enqueue, reset_from, project_dir
 from ..engine import edl as E
 from ..util import probe, ffmpeg, StageError
+from .. import styles as S
 
 r = APIRouter(prefix="/api")
 
@@ -42,7 +43,9 @@ def ser_project(p: Project, full=False):
                        "started_at": s.started_at.isoformat() if s.started_at else None,
                        "finished_at": s.finished_at.isoformat() if s.finished_at else None} for s in p.stages],
            "script_id": d.get("script_id"), "idea_id": d.get("idea_id"), "research_run_id": d.get("research_run_id"),
-           "recording_asset_id": d.get("recording_asset_id")}
+           "recording_asset_id": d.get("recording_asset_id"), "style_id": d.get("style_id"),
+           "broll_source": d.get("broll_source"), "language": master.project_language(p.id),
+           "avatar_key": d.get("avatar_key"), "avatar_used": d.get("avatar_used")}
     pdir = project_dir(p.id)
     exp = pdir / "export"
     mp4s = list(exp.glob("*.mp4")) if exp.exists() else []
@@ -56,6 +59,8 @@ def ser_project(p: Project, full=False):
         out["has_edl"] = "edl" in d
         qcf = pdir / "qc.json"
         out["qc"] = json.loads(qcf.read_text()) if qcf.exists() else None
+        cf = pdir / "compliance.json"
+        out["compliance"] = json.loads(cf.read_text()) if cf.exists() else None
         with SessionLocal() as s:
             jobs = s.query(Job).filter_by(project_id=p.id).order_by(Job.id.desc()).limit(5).all()
             out["jobs"] = [{"id": j.id, "kind": j.kind, "status": j.status, "error": j.error, "log": j.log[-6000:]}
@@ -280,6 +285,7 @@ class IdeasIn(BaseModel):
     research_run_id: int | None = None
     category: str | None = None
     n: int = 10
+    language: str | None = None  # roman_urdu | english | mandarin; empty = Settings
 
 
 @r.post("/ideas/generate")
@@ -349,6 +355,7 @@ class ScriptGen(BaseModel):
     topic: str = ""
     project_id: int | None = None
     notes: str = ""
+    language: str | None = None  # empty = the idea's language, else Settings
 
 
 @r.post("/scripts/generate")
@@ -360,19 +367,21 @@ def gen_script(body: ScriptGen):
         with SessionLocal() as s:
             i = s.get(Idea, body.idea_id)
             idea = {"id": i.id, **(i.data or {})}
-    return {"job_id": enqueue("script", project_id=body.project_id, idea=idea, topic=body.topic, notes=body.notes)}
+    return {"job_id": enqueue("script", project_id=body.project_id, idea=idea, topic=body.topic, notes=body.notes,
+                              language=body.language)}
 
 
 class ScriptManual(BaseModel):
     title: str
     text: str
     project_id: int | None = None
+    language: str | None = None
 
 
 @r.post("/scripts")
 def new_script(body: ScriptManual):
     from ..agents.content import manual_script
-    sid = manual_script(body.title, body.text, body.project_id)
+    sid = manual_script(body.title, body.text, body.project_id, body.language)
     if body.project_id:
         master.Ctx(body.project_id).update(script_id=sid)
     return {"id": sid}
@@ -393,7 +402,9 @@ def edit_script(sid: int, body: ScriptEdit):
             d["spoken_full"] = " ".join(sc.get("spoken", "") for sc in d["scenes"])
             d["subtitle_transcript"] = [sc.get("spoken", "") for sc in d["scenes"]]
         d["word_count"] = word_count(d.get("spoken_full", ""))
-        d["estimated_duration_s"] = round(d["word_count"] / 2.6, 1)
+        from ..agents.content import estimate_seconds
+        d["estimated_duration_s"] = estimate_seconds(d.get("spoken_full", ""))
+        d.pop("guidelines", None)  # edited: it is checked again before approval
         x.data = d
         if body.title:
             x.title = body.title
@@ -402,8 +413,40 @@ def edit_script(sid: int, body: ScriptEdit):
     return {"ok": True}
 
 
+def _check_script(sid):
+    from ..agents.compliance import check_script
+    with SessionLocal() as s:
+        x = s.get(Script, sid)
+        if not x:
+            raise HTTPException(404, "Script not found")
+        d = dict(x.data or {})
+        pid = x.project_id
+    g = check_script(d, project_id=pid)
+    with SessionLocal() as s:
+        x = s.get(Script, sid)
+        d = dict(x.data or {})
+        d["guidelines"] = g
+        x.data = d
+        s.commit()
+    return g
+
+
+@r.post("/scripts/{sid}/check")
+def check_script_route(sid: int):
+    """Check the script against Douyin, WeChat Channels, TikTok, Instagram, Facebook and YouTube guidelines."""
+    return _check_script(sid)
+
+
 @r.post("/scripts/{sid}/approve")
 def approve_script(sid: int):
+    with SessionLocal() as s:
+        x = s.get(Script, sid)
+        g = (x.data or {}).get("guidelines") if x else None
+    if not g or not g.get("checked"):
+        g = _check_script(sid)
+    if not g.get("passed"):
+        raise HTTPException(400, "This script can't be approved yet because it breaks platform guidelines: "
+                            + "; ".join(g.get("blocking", [])[:4]) + ". Edit the lines (suggested fixes are shown) and approve again.")
     with SessionLocal() as s:
         x = s.get(Script, sid)
         x.status = "approved"
@@ -435,6 +478,10 @@ class ProjectIn(BaseModel):
     idea_id: int | None = None
     script_id: int | None = None
     research_run_id: int | None = None
+    style_id: str | None = None  # empty = ask me before editing
+    broll_source: str | None = None  # stock | mine | mix; empty = ask me
+    language: str | None = None  # empty = the script's / idea's language, else Settings
+    avatar_key: str | None = None  # which saved AI avatar presents this video; empty = your default
     auto_start: bool = True
 
 
@@ -457,6 +504,17 @@ def create_project(body: ProjectIn):
                 data["topic_approved"] = True
         if body.research_run_id:
             data["research_run_id"] = body.research_run_id
+        if body.style_id and S.get_meta(body.style_id):
+            data["style_id"] = body.style_id
+        if body.broll_source in master.BROLL_SOURCES:
+            data["broll_source"] = body.broll_source
+        if body.language in ("roman_urdu", "english", "mandarin"):
+            data["language"] = body.language
+        if body.avatar_key:
+            from ..agents import avatars
+            if not avatars.get(body.avatar_key) or avatars.get(body.avatar_key)["id"] != body.avatar_key:
+                raise HTTPException(400, "That avatar is not saved any more. Pick another one.")
+            data["avatar_key"] = body.avatar_key
         p = Project(title=body.title, topic=body.topic, category=body.category, avatar_mode=body.avatar_mode, data=data)
         master.create_stages(p)
         s.add(p)
@@ -533,6 +591,13 @@ def approve_stage(pid: int, stage: str):
         if sid:
             approve_script(sid)
             return {"ok": True}
+    elif stage == "style_choice":
+        if not ctx.data().get("style_id"):
+            ctx.update(style_id=S.default_style_id())
+        if ctx.data().get("broll_source") not in master.BROLL_SOURCES:
+            ctx.update(broll_source=get_setting("preferences").get("broll_source_default", "mix"))
+    elif stage == "compliance_check":
+        ctx.update(compliance_override=True)
     elif stage == "quality_control":
         ctx.update(qc_override=True)
         reset_from(pid, "export")
@@ -557,10 +622,73 @@ def _set_stage_completed(pid, name, msg):
 def retry_stage(pid: int, stage: str):
     if stage not in master.STAGE_NAMES:
         raise HTTPException(404)
-    if stage in ("quality_control", "export", "audio_mixing"):
-        master.Ctx(pid).update(final_approved=False, qc_override=False)
+    if stage in ("quality_control", "export", "audio_mixing", "compliance_check"):
+        master.Ctx(pid).update(final_approved=False, qc_override=False, compliance_override=False)
+    if stage == "style_choice":  # re-running the choice asks again
+        master.Ctx(pid).update(style_id=None, broll_source=None, final_approved=False, qc_override=False)
     reset_from(pid, stage)
     return {"job_id": enqueue("pipeline", project_id=pid)}
+
+
+class StyleChoice(BaseModel):
+    style_id: str | None = None
+    broll_source: str | None = None  # stock | mine | mix
+
+
+@r.post("/projects/{pid}/style")
+def choose_style(pid: int, body: StyleChoice):
+    """Pick the editing reference and/or the B-roll source for a project. Re-edits the video if it was already
+    edited with a different choice."""
+    ctx = master.Ctx(pid)
+    d = ctx.data()
+    upd = {}
+    if body.style_id:
+        m = S.get_meta(body.style_id)
+        if not m or m["status"] != "ready":
+            raise HTTPException(400, "That editing reference is not ready yet.")
+        upd["style_id"] = body.style_id
+    if body.broll_source:
+        if body.broll_source not in master.BROLL_SOURCES:
+            raise HTTPException(400, "broll_source must be stock, mine or mix")
+        upd["broll_source"] = body.broll_source
+    changed = any(d.get(k) != v for k, v in upd.items())
+    ctx.update(**upd)
+    d = ctx.data()
+    with SessionLocal() as s:
+        stages = {st.name: st.status for st in s.query(Stage).filter_by(project_id=pid)}
+    first = "style_choice" if "style_choice" in stages else "broll_selection"
+    waiting = stages.get(first) == "requires_approval"
+    if waiting and not (d.get("style_id") and d.get("broll_source") in master.BROLL_SOURCES):
+        return {"ok": True, "rerun": False, "needs": "style_id" if not d.get("style_id") else "broll_source"}
+    if waiting or (changed and stages.get(first) in ("completed", "skipped", "failed")):
+        ctx.update(final_approved=False, qc_override=False, compliance_override=False)
+        reset_from(pid, first)
+        enqueue("pipeline", project_id=pid)
+        return {"ok": True, "rerun": True}
+    return {"ok": True, "rerun": False}
+
+
+class SubtitleChoice(BaseModel):
+    lang: str  # english | roman_urdu | none
+
+
+@r.post("/projects/{pid}/subtitles")
+def choose_subtitles(pid: int, body: SubtitleChoice):
+    """Answer the subtitle question (English, Roman Urdu or none). Re-does subtitles if they were already made."""
+    if body.lang not in master.SUB_LANGS:
+        raise HTTPException(400, "lang must be english, roman_urdu or none")
+    ctx = master.Ctx(pid)
+    changed = ctx.data().get("subtitle_lang") != body.lang
+    ctx.update(subtitle_lang=body.lang)
+    with SessionLocal() as s:
+        st = s.query(Stage).filter_by(project_id=pid, name="subtitle_generation").first()
+        status = st.status if st else None
+    if status == "requires_approval" or (changed and status in ("completed", "skipped", "failed")):
+        ctx.update(final_approved=False, qc_override=False, compliance_override=False)
+        reset_from(pid, "subtitle_generation")
+        enqueue("pipeline", project_id=pid)
+        return {"ok": True, "rerun": True}
+    return {"ok": True, "rerun": False}
 
 
 @r.post("/projects/{pid}/recording")
@@ -588,7 +716,7 @@ async def upload_recording(pid: int, file: UploadFile = File(...)):
 def duplicate(pid: int):
     with SessionLocal() as s:
         p = s.get(Project, pid)
-        keep = {k: v for k, v in (p.data or {}).items() if k in ("idea_id", "research_run_id", "script_id", "topic_approved", "cta")}
+        keep = {k: v for k, v in (p.data or {}).items() if k in ("idea_id", "research_run_id", "script_id", "topic_approved", "cta", "style_id", "broll_source")}
         q = Project(title=p.title + " (copy)", topic=p.topic, category=p.category, avatar_mode=p.avatar_mode, data=keep)
         master.create_stages(q)
         s.add(q)
@@ -692,20 +820,24 @@ def job(jid: int):
 # ------------------------------------------------------------------ assets / library
 
 @r.get("/assets")
-def assets(kind: str | None = None):
+def assets(kind: str | None = None, mine: bool = False):
     with SessionLocal() as s:
         q = s.query(Asset)
         if kind:
             q = q.filter(Asset.kind.in_(kind.split(",")))
+        if mine:  # your reusable library (uploads + imports), not clips downloaded for one video
+            q = q.filter(Asset.project_id.is_(None))
         return [{"id": a.id, "kind": a.kind, "name": a.name, "tags": a.tags, "source": a.source, "license": a.license,
                  "source_url": a.source_url, "duration": a.duration, "width": a.width, "height": a.height,
-                 "project_id": a.project_id, "url": media_url(a.path), "created_at": a.created_at.isoformat()}
+                 "project_id": a.project_id, "url": media_url(a.path), "created_at": a.created_at.isoformat(),
+                 "description": (a.meta or {}).get("description", ""),
+                 "mood": (a.meta or {}).get("mood"), "bpm": (a.meta or {}).get("bpm")}
                 for a in q.order_by(Asset.id.desc()).limit(500)]
 
 
 @r.post("/assets")
 async def upload_asset(file: UploadFile = File(...), kind: str = Form("broll"), tags: str = Form(""),
-                       license: str = Form("Own footage")):
+                       license: str = Form("Own footage"), mood: str = Form("")):
     if kind not in ("broll", "image", "music"):
         raise HTTPException(400)
     name = Path(file.filename or "upload").name
@@ -722,9 +854,30 @@ async def upload_asset(file: UploadFile = File(...), kind: str = Form("broll"), 
         a = Asset(kind=kind, path=str(dest), name=Path(name).stem.replace("_", " "),
                   tags=[t.strip().lower() for t in tags.split(",") if t.strip()], source="upload", license=license,
                   duration=info["duration"] or None, width=v.get("width"), height=v.get("height"))
+        if kind == "music":
+            from ..agents import music as M
+            if mood in M.MOODS and mood not in a.tags:
+                a.tags = a.tags + [mood]
+            M.track_info(a, s)  # measure tempo + mood once so auto-pick can use it
         s.add(a)
         s.commit()
-        return {"id": a.id}
+        aid = a.id
+    if kind in ("broll", "image") and claude.configured():
+        enqueue("describe_asset", asset_id=aid)  # so the B-roll agent knows what your clip shows
+    return {"id": aid}
+
+
+@r.post("/assets/describe-missing")
+def describe_missing():
+    if not claude.configured():
+        raise HTTPException(400, "Connect Claude in Integrations first.")
+    n = 0
+    with SessionLocal() as s:
+        for a in s.query(Asset).filter(Asset.kind.in_(["broll", "image"]), Asset.project_id.is_(None)):
+            if not (a.meta or {}).get("description"):
+                enqueue("describe_asset", asset_id=a.id)
+                n += 1
+    return {"queued": n}
 
 
 class AssetPatch(BaseModel):
@@ -740,6 +893,9 @@ def patch_asset(aid: int, body: AssetPatch):
             a.name = body.name
         if body.tags is not None:
             a.tags = [t.lower() for t in body.tags]
+            if a.kind == "music":
+                from ..agents import music as M
+                M.track_info(a, s)  # a mood tag you set wins over the guess
         s.commit()
     return {"ok": True}
 
@@ -855,6 +1011,104 @@ def extract_reference_frame(video):
     ffmpeg("-ss", "2", "-i", str(video), "-frames:v", "1", "-vf", "scale=720:-2", str(REFERENCES_DIR / "avatar_ref.jpg"))
 
 
+# ------------------------------------------------------------------ editing reference library
+
+def ser_style(m):
+    return {"id": m["id"], "name": m["name"], "status": m["status"], "builtin": m["builtin"],
+            "summary": m.get("summary", ""), "measured": m.get("measured", {}), "error": m.get("error", ""),
+            "progress": m.get("progress", ""), "preview": media_url(m.get("preview")), "thumb": media_url(m.get("thumb")),
+            "is_default": m["id"] == S.default_style_id(), "created_at": m.get("created_at"),
+            "look": _look(m.get("profile") or {})}
+
+
+def _look(p):
+    """A few values for the library cards (so the person can tell styles apart at a glance)."""
+    s, b, pal = p.get("subtitles", {}), p.get("broll", {}), p.get("palette", {})
+    return {"caption_font": p.get("fonts", {}).get("subtitle"), "caption_color": s.get("text_color"),
+            "highlight": s.get("active_word_color") if s.get("mode") != "phrase" else None,
+            "box": s.get("box_color") if s.get("box") else None, "captions": s.get("enabled", True),
+            "words_per_caption": s.get("max_words_per_line"), "broll_share": b.get("coverage_target"),
+            "fullscreen_share": round(1 - b.get("card_ratio", 0.65), 2), "cut_every": p.get("pacing", {}).get("angle_change_every_s"),
+            "accent": pal.get("gold"), "primary": pal.get("primary"), "titles": p.get("titles", {}).get("enabled", True)}
+
+
+@r.get("/styles")
+def list_styles():
+    return [ser_style(m) for m in S.list_all()]
+
+
+@r.post("/styles")
+async def upload_style(file: UploadFile = File(...), name: str = Form("")):
+    sid, dest = S.create(name, file.filename)
+    with open(dest, "wb") as fh:
+        shutil.copyfileobj(file.file, fh)
+    try:
+        info = probe(dest)
+        if not info["video"]:
+            raise StageError("no video stream")
+        d = S.style_dir(sid)
+        ffmpeg("-ss", f"{min(2.0, (info['duration'] or 1) / 3):.2f}", "-i", str(dest), "-frames:v", "1",
+               "-vf", "scale=360:-2", str(d / "thumb.jpg"))
+    except Exception as e:
+        S.delete(sid)
+        raise HTTPException(400, f"Could not read that video: {e}")
+    S.update(sid, _status="queued", _progress="Waiting to be analysed")
+    enqueue("analyze_style", style_id=sid)
+    return ser_style(S.get_meta(sid))
+
+
+@r.get("/styles/{sid}")
+def get_style(sid: str):
+    m = S.get_meta(sid)
+    if not m:
+        raise HTTPException(404)
+    return {**ser_style(m), "profile": m["profile"]}
+
+
+class StyleSave(BaseModel):
+    name: str | None = None
+    profile: dict | None = None
+
+
+@r.put("/styles/{sid}")
+def save_style(sid: str, body: StyleSave):
+    m = S.get_meta(sid)
+    if not m:
+        raise HTTPException(404)
+    prof = body.profile if body.profile is not None else m["profile"]
+    if body.name:
+        prof = {**prof, "name": body.name}
+    S.save_profile(sid, prof, name=body.name)
+    return {"ok": True}
+
+
+@r.post("/styles/{sid}/reanalyze")
+def reanalyze_style(sid: str):
+    m = S.get_meta(sid)
+    if not m or m["builtin"]:
+        raise HTTPException(400, "Only uploaded references can be re-analysed.")
+    S.update(sid, _status="queued", _progress="Waiting to be analysed", _error="")
+    return {"job_id": enqueue("analyze_style", style_id=sid)}
+
+
+@r.post("/styles/{sid}/default")
+def default_style(sid: str):
+    m = S.get_meta(sid)
+    if not m or m["status"] != "ready":
+        raise HTTPException(400, "That reference is not ready yet.")
+    S.set_default(sid)
+    return {"ok": True}
+
+
+@r.delete("/styles/{sid}")
+def delete_style(sid: str):
+    try:
+        S.delete(sid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
 # ------------------------------------------------------------------ analytics
 
 @r.get("/analytics")
@@ -899,3 +1153,77 @@ def analytics():
         return {"daily": [{"date": k, **v} for k, v in days.items()], "stages": stage_stats, "cost_by_provider": cost,
                 "durations": durations, "projects_total": len(projects),
                 "note": "Production analytics. Published-video performance needs the platform APIs for your own accounts."}
+
+
+# ---------------------------------------------------------------- saved AI avatars
+class AvatarIn(BaseModel):
+    name: str = ""
+    look_id: str
+    voice_id: str
+    preview: str = ""
+    engine: str = ""
+
+
+class AvatarPatch(BaseModel):
+    name: str | None = None
+    voice_id: str | None = None
+    engine: str | None = None
+    make_default: bool = False
+
+
+@r.get("/avatars")
+def list_avatars():
+    from ..agents import avatars
+    return avatars.saved()
+
+
+@r.get("/avatars/heygen")
+def heygen_avatars():
+    """Your own looks and voices from your HeyGen account (listing is free; nothing is generated)."""
+    from ..providers import heygen
+    from ..store import get_secret
+    if not get_secret("HEYGEN_API_KEY"):
+        raise HTTPException(400, "Add your HeyGen API key in Integrations first.")
+    try:
+        return {"looks": heygen.my_looks(), "voices": heygen.my_voices()}
+    except StageError as e:
+        raise HTTPException(400, str(e))
+
+
+@r.post("/avatars")
+def add_avatar(body: AvatarIn):
+    from ..agents import avatars
+    try:
+        return {"id": avatars.add(body.name.strip(), body.look_id.strip(), body.voice_id.strip(), body.preview, body.engine)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@r.patch("/avatars/{key}")
+def patch_avatar(key: str, body: AvatarPatch):
+    from ..agents import avatars
+    avatars.update(key, name=body.name, voice_id=body.voice_id, engine=body.engine, make_default=body.make_default)
+    return avatars.saved()
+
+
+@r.delete("/avatars/{key}")
+def delete_avatar(key: str):
+    from ..agents import avatars
+    avatars.remove(key)
+    return avatars.saved()
+
+
+class ProjectAvatar(BaseModel):
+    avatar_key: str
+
+
+@r.post("/projects/{pid}/avatar")
+def set_project_avatar(pid: int, body: ProjectAvatar):
+    from ..agents import avatars
+    if not avatars.get(body.avatar_key) or avatars.get(body.avatar_key)["id"] != body.avatar_key:
+        raise HTTPException(400, "That avatar is not saved any more.")
+    ctx = master.Ctx(pid)
+    if ctx.data().get("heygen_video_id"):
+        raise HTTPException(400, "HeyGen has already made this video's avatar take, so the avatar can't change now.")
+    ctx.update(avatar_key=body.avatar_key)
+    return {"ok": True}

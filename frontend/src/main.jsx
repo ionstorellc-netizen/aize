@@ -22,7 +22,7 @@ import NewProject from './pages/NewProject.jsx'
 const NAV = [
   ['/', 'Dashboard'], ['/research', 'Viral Research'], ['/competitors', 'Competitor Intelligence'], ['/ideas', 'Content Ideas'],
   ['/scripts', 'Script Studio'], ['/avatar', 'AI Avatar Studio'], ['/editor', 'Video Editor'], ['/library', 'B-Roll Library'],
-  ['/templates', 'Editing Templates'], ['/queue', 'Production Queue'], ['/completed', 'Completed Videos'],
+  ['/templates', 'Editing References'], ['/queue', 'Production Queue'], ['/completed', 'Completed Videos'],
   ['/analytics', 'Analytics'], ['/integrations', 'Integrations'], ['/settings', 'Settings'],
 ]
 

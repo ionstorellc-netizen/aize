@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { api, act, useApi, CATEGORIES, MARKETS } from '../lib.jsx'
+import AvatarsCard from './Avatars.jsx'
 
 export default function Settings() {
   const prefs = useApi('/settings/preferences')
@@ -54,6 +55,7 @@ export default function Settings() {
           <option value="">Always the generated ambient pad</option>{(music.data || []).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></div>
         <div className="small dim">B-roll source order: your library → free stock (Pexels, else Pixabay) → typographic graphics. Voice, music and SFX levels are in Editing Templates → Audio. Auto music uses only your Library → Music tracks (royalty-free) or music the studio makes itself; trending songs are best added inside TikTok, Instagram or Douyin when you post.</div>
       </div>
+      <AvatarsCard />
       <div className="card" style={{ gridColumn: 'span 2' }}><div className="row between"><h2>Avatar & voice configuration</h2><button className="btn" onClick={saveAvatar}>Save avatar config</button></div>
         <textarea style={{ minHeight: 280, fontFamily: 'ui-monospace, monospace', fontSize: 12 }} value={a} onChange={e => setA(e.target.value)} /></div>
     </div>

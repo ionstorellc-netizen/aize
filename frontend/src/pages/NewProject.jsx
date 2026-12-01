@@ -7,9 +7,10 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
   const runs = useApi('/research')
   const integ = useApi('/integrations')
   const styles = useApi('/styles')
+  const avs = useApi('/avatars')
   const heygenOk = integ.data?.find(i => i.key === 'heygen')?.state === 'connected'
   const [f, setF] = useState({ title: '', topic: '', category: 'Amazon', avatar_mode: heygenOk ? 'heygen' : 'own_recording',
-    idea_id: '', script_id: '', research_run_id: '', style_id: '', broll_source: '', language: '', ...preset })
+    idea_id: '', script_id: '', research_run_id: '', style_id: '', broll_source: '', language: '', avatar_key: '', ...preset })
   const prefs = useApi('/settings/preferences')
   const pickedLang = f.language || (scripts.data || []).find(s => String(s.id) === String(f.script_id))?.data?.language
     || (ideas.data || []).find(i => String(i.id) === String(f.idea_id))?.data?.language
@@ -21,7 +22,7 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
     setBusy(true)
     try {
       const body = { ...f, idea_id: f.idea_id ? +f.idea_id : null, script_id: f.script_id ? +f.script_id : null,
-        research_run_id: f.research_run_id ? +f.research_run_id : null, style_id: f.style_id || null, broll_source: f.broll_source || null, language: pickedLang, title: f.title || f.topic || 'Untitled video', auto_start: !file }
+        research_run_id: f.research_run_id ? +f.research_run_id : null, style_id: f.style_id || null, broll_source: f.broll_source || null, language: pickedLang, avatar_key: f.avatar_mode === 'heygen' && f.avatar_key ? f.avatar_key : null, title: f.title || f.topic || 'Untitled video', auto_start: !file }
       const { id } = await act(() => api('/projects', { method: 'POST', body }), 'Project created')
       if (file) {
         const fd = new FormData(); fd.append('file', file)
@@ -42,6 +43,12 @@ export default function NewProject({ onClose, onCreated, preset = {} }) {
         <option value="heygen">AI avatar (HeyGen Digital Twin){heygenOk ? '' : ' — not connected'}</option>
         <option value="own_recording">My own recording (upload a take)</option></select></div>
     </div>
+    {f.avatar_mode === 'heygen' && (avs.data?.items || []).length > 0 && <div className="field"><label>Which avatar presents this video</label>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>{avs.data.items.map(a => { const on = (f.avatar_key || avs.data.default) === a.id
+        return <div key={a.id} className="card" onClick={() => set('avatar_key', a.id)} style={{ padding: 6, width: 96, cursor: 'pointer', outline: on ? '2px solid var(--gold, #c9a24a)' : 'none' }}>
+          {a.preview ? <img src={a.preview} style={{ width: '100%', aspectRatio: '3/4', objectFit: 'cover', borderRadius: 6 }} /> : null}
+          <div className="small"><b>{a.name}</b>{avs.data.default === a.id ? <span className="dim"> (default)</span> : null}</div></div> })}</div>
+      <div className="small dim">Add more avatars in Settings → My AI avatars.</div></div>}
     <div className="grid g2">
       <div className="field"><label>Approved idea (optional)</label><select value={f.idea_id} onChange={e => set('idea_id', e.target.value)}>
         <option value="">—</option>{(ideas.data || []).map(i => <option key={i.id} value={i.id}>{i.title}</option>)}</select></div>

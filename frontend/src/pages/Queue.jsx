@@ -16,6 +16,7 @@ export default function Queue() {
   const [selStyle, setSelStyle] = useState(null)
   const [selSrc, setSelSrc] = useState(null)
   const styles = useApi('/styles')
+  const avs = useApi('/avatars')
   const P = p.data
   const readyStyles = (styles.data || []).filter(s => s.status === 'ready')
   const cur = (styles.data || []).find(s => s.id === P?.style_id)
@@ -60,6 +61,10 @@ export default function Queue() {
             <label style={{ margin: '0 0 0 16px' }}>B-roll from:</label>
             <select style={{ width: 180 }} value={P.broll_source || ''} onChange={e => e.target.value && choose(null, e.target.value)}>
               <option value="">not chosen yet</option>{SRC.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+          {P.avatar_mode === 'heygen' && (avs.data?.items || []).length > 0 && <div className="row" style={{ marginTop: 12 }}><label style={{ margin: 0 }}>AI avatar:</label>
+            {P.avatar_used ? <span className="small">{P.avatar_used} (already made)</span> :
+              <select style={{ width: 220 }} value={P.avatar_key || avs.data.default || ''} onChange={async e => { await act(() => api(`/projects/${P.id}/avatar`, { method: 'POST', body: { avatar_key: e.target.value } }), 'Avatar chosen for this video'); p.reload() }}>
+                {avs.data.items.map(a => <option key={a.id} value={a.id}>{a.name}{avs.data.default === a.id ? ' (default)' : ''}</option>)}</select>}</div>}
           {P.avatar_mode === 'own_recording' && <div className="row" style={{ marginTop: 12 }}><label style={{ margin: 0 }}>Recording:</label>
             <span className="small">{P.recording_asset_id ? 'uploaded ✓' : 'not uploaded'}</span><input type="file" accept="video/*" style={{ width: 280 }} disabled={busy} onChange={upload} />{busy && <span className="small muted">Uploading…</span>}</div>}
         </div>

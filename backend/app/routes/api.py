@@ -44,7 +44,8 @@ def ser_project(p: Project, full=False):
                        "finished_at": s.finished_at.isoformat() if s.finished_at else None} for s in p.stages],
            "script_id": d.get("script_id"), "idea_id": d.get("idea_id"), "research_run_id": d.get("research_run_id"),
            "recording_asset_id": d.get("recording_asset_id"), "style_id": d.get("style_id"),
-           "broll_source": d.get("broll_source"), "language": master.project_language(p.id)}
+           "broll_source": d.get("broll_source"), "language": master.project_language(p.id),
+           "avatar_key": d.get("avatar_key"), "avatar_used": d.get("avatar_used")}
     pdir = project_dir(p.id)
     exp = pdir / "export"
     mp4s = list(exp.glob("*.mp4")) if exp.exists() else []
@@ -480,6 +481,7 @@ class ProjectIn(BaseModel):
     style_id: str | None = None  # empty = ask me before editing
     broll_source: str | None = None  # stock | mine | mix; empty = ask me
     language: str | None = None  # empty = the script's / idea's language, else Settings
+    avatar_key: str | None = None  # which saved AI avatar presents this video; empty = your default
     auto_start: bool = True
 
 
@@ -508,6 +510,11 @@ def create_project(body: ProjectIn):
             data["broll_source"] = body.broll_source
         if body.language in ("roman_urdu", "english", "mandarin"):
             data["language"] = body.language
+        if body.avatar_key:
+            from ..agents import avatars
+            if not avatars.get(body.avatar_key) or avatars.get(body.avatar_key)["id"] != body.avatar_key:
+                raise HTTPException(400, "That avatar is not saved any more. Pick another one.")
+            data["avatar_key"] = body.avatar_key
         p = Project(title=body.title, topic=body.topic, category=body.category, avatar_mode=body.avatar_mode, data=data)
         master.create_stages(p)
         s.add(p)
@@ -1146,3 +1153,77 @@ def analytics():
         return {"daily": [{"date": k, **v} for k, v in days.items()], "stages": stage_stats, "cost_by_provider": cost,
                 "durations": durations, "projects_total": len(projects),
                 "note": "Production analytics. Published-video performance needs the platform APIs for your own accounts."}
+
+
+# ---------------------------------------------------------------- saved AI avatars
+class AvatarIn(BaseModel):
+    name: str = ""
+    look_id: str
+    voice_id: str
+    preview: str = ""
+    engine: str = ""
+
+
+class AvatarPatch(BaseModel):
+    name: str | None = None
+    voice_id: str | None = None
+    engine: str | None = None
+    make_default: bool = False
+
+
+@r.get("/avatars")
+def list_avatars():
+    from ..agents import avatars
+    return avatars.saved()
+
+
+@r.get("/avatars/heygen")
+def heygen_avatars():
+    """Your own looks and voices from your HeyGen account (listing is free; nothing is generated)."""
+    from ..providers import heygen
+    from ..store import get_secret
+    if not get_secret("HEYGEN_API_KEY"):
+        raise HTTPException(400, "Add your HeyGen API key in Integrations first.")
+    try:
+        return {"looks": heygen.my_looks(), "voices": heygen.my_voices()}
+    except StageError as e:
+        raise HTTPException(400, str(e))
+
+
+@r.post("/avatars")
+def add_avatar(body: AvatarIn):
+    from ..agents import avatars
+    try:
+        return {"id": avatars.add(body.name.strip(), body.look_id.strip(), body.voice_id.strip(), body.preview, body.engine)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@r.patch("/avatars/{key}")
+def patch_avatar(key: str, body: AvatarPatch):
+    from ..agents import avatars
+    avatars.update(key, name=body.name, voice_id=body.voice_id, engine=body.engine, make_default=body.make_default)
+    return avatars.saved()
+
+
+@r.delete("/avatars/{key}")
+def delete_avatar(key: str):
+    from ..agents import avatars
+    avatars.remove(key)
+    return avatars.saved()
+
+
+class ProjectAvatar(BaseModel):
+    avatar_key: str
+
+
+@r.post("/projects/{pid}/avatar")
+def set_project_avatar(pid: int, body: ProjectAvatar):
+    from ..agents import avatars
+    if not avatars.get(body.avatar_key) or avatars.get(body.avatar_key)["id"] != body.avatar_key:
+        raise HTTPException(400, "That avatar is not saved any more.")
+    ctx = master.Ctx(pid)
+    if ctx.data().get("heygen_video_id"):
+        raise HTTPException(400, "HeyGen has already made this video's avatar take, so the avatar can't change now.")
+    ctx.update(avatar_key=body.avatar_key)
+    return {"ok": True}

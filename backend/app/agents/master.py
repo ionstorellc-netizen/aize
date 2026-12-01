@@ -201,8 +201,14 @@ def st_avatar(ctx):
             raise StageError("An approved script is required for avatar generation.")
         vid = d.get("heygen_video_id")
         if not vid:
-            vid = heygen.generate(sc[1]["spoken_full"], project_id=p.id)
-            ctx.update(heygen_video_id=vid)
+            from . import avatars
+            av = avatars.get(d.get("avatar_key"))
+            if av:
+                ctx.log(f"Avatar: {av['name']}")
+            vid = heygen.generate(sc[1]["spoken_full"], project_id=p.id,
+                                  avatar_id=(av or {}).get("look_id"), voice_id=(av or {}).get("voice_id"),
+                                  engine=(av or {}).get("engine") or None)
+            ctx.update(heygen_video_id=vid, avatar_used=(av or {}).get("name"))
         ctx.log(f"HeyGen video {vid} rendering")
         heygen.wait(vid, raw, project_id=p.id, on_status=lambda s_: ctx.log(f"HeyGen status: {s_}"))
         with SessionLocal() as s:

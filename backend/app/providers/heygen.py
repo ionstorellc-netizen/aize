@@ -20,7 +20,45 @@ BASE = "https://api.heygen.com"
 
 
 def configured():
-    return bool(get_secret("HEYGEN_API_KEY") and get_secret("HEYGEN_AVATAR_ID") and get_secret("HEYGEN_VOICE_ID"))
+    if not get_secret("HEYGEN_API_KEY"):
+        return False
+    if get_secret("HEYGEN_AVATAR_ID") and get_secret("HEYGEN_VOICE_ID"):
+        return True
+    from ..agents import avatars
+    return avatars.get() is not None
+
+
+def _pages(path, **params):
+    """All pages of a v3 list endpoint (has_more / next_token)."""
+    out, token = [], None
+    for _ in range(20):
+        q = dict(params, limit=50, **({"token": token} if token else {}))
+        body = _check(_get(path, **q), f"list {path}")
+        out += body.get("data") or []
+        token = body.get("next_token")
+        if not (body.get("has_more") and token):
+            break
+    return out
+
+
+def my_looks():
+    """Your own avatar looks (private only: your Digital Twin / photo avatars, never HeyGen's public avatars). Free."""
+    looks = _pages("/v3/avatars/looks", ownership="private")
+    engine = get_setting("preferences").get("heygen_engine") or "avatar_iii"
+    return [{"look_id": l.get("id"), "name": l.get("name") or "", "type": l.get("avatar_type") or "",
+             "group_id": l.get("group_id"), "preview": l.get("preview_image_url") or "",
+             "preview_video": l.get("preview_video_url") or "", "default_voice_id": l.get("default_voice_id"),
+             "status": l.get("status") or "", "engines": l.get("supported_api_engines") or [],
+             "engine_ok": not l.get("supported_api_engines") or engine in l.get("supported_api_engines")}
+            for l in looks if l.get("id")]
+
+
+def my_voices():
+    """Your own voices (cloned / designed in your HeyGen account). Free."""
+    vs = _pages("/v3/models/audio/voices", type="private")
+    return [{"voice_id": v.get("voice_id") or v.get("id"), "name": v.get("name") or "", "language": v.get("language") or "",
+             "status": v.get("status") or "", "preview_audio": v.get("preview_audio_url") or "", "mode": v.get("mode") or ""}
+            for v in vs if v.get("voice_id") or v.get("id")]
 
 
 def _h():
@@ -57,8 +95,9 @@ def _get(path, **params):
     return httpx.get(f"{BASE}{path}", headers=_h(), params=params or None, timeout=30)
 
 
-def generate(text, project_id=None, width=1080, height=1920, speed=1.0):
-    avatar_id, voice_id = get_secret("HEYGEN_AVATAR_ID"), get_secret("HEYGEN_VOICE_ID")
+def generate(text, project_id=None, width=1080, height=1920, speed=1.0, avatar_id=None, voice_id=None, engine=None):
+    if not (avatar_id and voice_id):
+        avatar_id, voice_id = get_secret("HEYGEN_AVATAR_ID"), get_secret("HEYGEN_VOICE_ID")
     if not (avatar_id and voice_id):
         raise StageError("Set your HeyGen avatar_id and voice_id in Integrations (your own Digital Twin only).")
     payload = {
@@ -69,7 +108,7 @@ def generate(text, project_id=None, width=1080, height=1920, speed=1.0):
         "aspect_ratio": "9:16" if height > width else "16:9",
         "resolution": "1080p" if min(width, height) >= 1080 else "720p",
     }
-    engine = get_setting("preferences").get("heygen_engine") or "avatar_iii"
+    engine = engine or get_setting("preferences").get("heygen_engine") or "avatar_iii"
     payload["engine"] = {"type": engine}
     if speed and speed != 1.0:
         payload["voice_settings"] = {"speed": speed}

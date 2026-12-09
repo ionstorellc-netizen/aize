@@ -48,11 +48,18 @@ export default function Scripts() {
   useEffect(() => { if (cur && !dirty) setDraft(JSON.parse(JSON.stringify(cur))) }, [cur?.data?.guidelines])
   const save = async () => { await act(() => api('/scripts/' + sel, { method: 'PUT', body: { title: draft.title, data: draft.data } }), 'Saved (status reset to draft)'); setDirty(false); list.reload() }
   const approve = async () => { if (dirty) await save(); await act(() => api(`/scripts/${sel}/approve`, { method: 'POST' }), 'Script approved'); list.reload() }
+  const forceApprove = async () => {
+    if (!window.confirm('Force approve this script?\n\nThe platform guideline issues stay visible below, but they will no longer block approval or video production. TikTok, Instagram, Facebook, YouTube, Douyin or WeChat may still limit reach or remove the video. This is your own decision.')) return
+    if (dirty) await save()
+    await act(() => api(`/scripts/${sel}/approve?force=true`, { method: 'POST' }), 'Script force approved'); list.reload()
+  }
+  const blocked = g && !g.passed
+  const forced = cur?.status === 'approved' && d?.force_approved
   const defLang = (prefsApi.data?.language === 'auto' ? 'english' : prefsApi.data?.language) || 'roman_urdu'
   const generate = async () => { const r = await act(() => api('/scripts/generate', { method: 'POST', body: { ...gen, language: gen.language || defLang } }), 'Writing script…'); setGenOpen(false); job.start(r.job_id) }
   const manual = async () => { const r = await act(() => api('/scripts', { method: 'POST', body: { ...man, language: man.language || defLang } }), 'Script saved'); setManualOpen(false); await list.reload(); setSel(null) }
   return <div className="page">
-    <div className="head"><div><h1>Script <em>Studio</em></h1><p>{dLo}–{dHi} second scripts (Settings → duration) in your video language: hook, problem, value, payoff, CTA. Every script must pass Douyin, WeChat Channels, TikTok, Instagram, Facebook and YouTube guidelines before it can be approved.</p></div>
+    <div className="head"><div><h1>Script <em>Studio</em></h1><p>{dLo}–{dHi} second scripts (Settings → duration) in your video language: hook, problem, value, payoff, CTA. Every script is checked against Douyin, WeChat Channels, TikTok, Instagram, Facebook and YouTube guidelines before approval; if it is blocked you can still Force approve it on your own decision.</p></div>
       <div className="row"><button className="btn" onClick={() => setManualOpen(true)}>Write manually</button>
         <button className="btn primary" disabled={!claudeOk || job.running} title={claudeOk ? '' : 'Add your Anthropic key in Integrations'} onClick={() => setGenOpen(true)}>{job.running ? 'Writing…' : 'Generate script'}</button></div></div>
     {!claudeOk && <div className="note" style={{ marginBottom: 14 }}>Claude is not connected, so scripts can't be generated yet. You can still write or paste scripts manually.</div>}
@@ -69,7 +76,9 @@ export default function Scripts() {
             <div className="row"><Badge s={cur?.status} /><span className={secs < dLo || secs > dHi ? 'badge warn' : 'badge ok'} title={`Target from Settings: ${dLo}-${dHi} s`}>{zh ? `${zh} characters` : `${words} words`} · ~{secs.toFixed(0)}s spoken</span>
               <button className="btn" disabled={!dirty} onClick={save}>Save</button>
               <button className="btn" disabled={checking} onClick={check}>{checking ? 'Checking…' : 'Check guidelines'}</button>
-              <button className="btn green" onClick={approve}>Approve</button>
+              {forced ? <span className="badge warn" title={'Approved by you on ' + new Date(d.force_approved.at).toLocaleString()}>force approved</span>
+                : <><button className="btn green" onClick={approve}>Approve</button>
+                  {blocked && <button className="btn danger" onClick={forceApprove} title="Approve on your own decision; the issues stay listed">Force approve</button>}</>}
               <button className="btn primary" onClick={() => setProj(true)}>Produce video</button></div>
           </div>
           {d.hooks?.length > 0 && <div style={{ marginTop: 12 }}>
@@ -83,7 +92,7 @@ export default function Scripts() {
             </div>)}</div></div>}
           <div className="note" style={{ marginTop: 12 }}>
             <div className="row between"><b>Platform guidelines (Douyin, WeChat Channels, TikTok, Instagram, Facebook, YouTube)</b>
-              {g ? <Badge s={g.passed ? 'pass' : 'fail'}>{g.passed ? 'passed' : g.checked ? 'fix before approval' : 'not checked'}</Badge> : <span className="small dim">checked when you approve</span>}</div>
+              {g ? <Badge s={g.passed ? 'pass' : forced ? 'warn' : 'fail'}>{g.passed ? 'passed' : forced ? 'force approved by you' : g.checked ? 'fix before approval' : 'not checked'}</Badge> : <span className="small dim">checked when you approve</span>}</div>
             {g?.platforms && <div className="row small" style={{ gap: 8, marginTop: 6, flexWrap: 'wrap' }}>{Object.entries(g.platforms).map(([k, v]) => <span key={k}>{k} <Badge s={v === 'clear' ? 'pass' : v === 'blocked' ? 'fail' : 'warn'}>{v}</Badge></span>)}</div>}
             {g && !g.checked && <div className="small" style={{ marginTop: 6 }}>{(g.blocking || []).join('; ')}</div>}
             {(g?.issues || []).map((it, i) => <div key={i} className="small" style={{ marginTop: 8 }}><Badge s={it.severity === 'block' ? 'fail' : 'warn'}>{it.severity === 'block' ? 'must fix' : 'warning'}</Badge> <b>"{it.quote}"</b>: {it.problem}<div style={{ color: 'var(--gold2)' }}>Fix: {it.fix}</div></div>)}

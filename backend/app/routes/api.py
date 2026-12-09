@@ -405,6 +405,7 @@ def edit_script(sid: int, body: ScriptEdit):
         from ..agents.content import estimate_seconds
         d["estimated_duration_s"] = estimate_seconds(d.get("spoken_full", ""))
         d.pop("guidelines", None)  # edited: it is checked again before approval
+        d.pop("force_approved", None)
         x.data = d
         if body.title:
             x.title = body.title
@@ -438,17 +439,30 @@ def check_script_route(sid: int):
 
 
 @r.post("/scripts/{sid}/approve")
-def approve_script(sid: int):
+def approve_script(sid: int, force: bool = False):
+    """Approve a script. It must pass the platform guidelines, unless force=true: then the
+    creator approves it on their own decision and the flagged issues stay on the script."""
     with SessionLocal() as s:
         x = s.get(Script, sid)
-        g = (x.data or {}).get("guidelines") if x else None
-    if not g or not g.get("checked"):
+        if not x:
+            raise HTTPException(404, "Script not found")
+        g = (x.data or {}).get("guidelines")
+    if not force and (not g or not g.get("checked")):
         g = _check_script(sid)
-    if not g.get("passed"):
+    g = g or {}
+    if not force and not g.get("passed"):
         raise HTTPException(400, "This script can't be approved yet because it breaks platform guidelines: "
-                            + "; ".join(g.get("blocking", [])[:4]) + ". Edit the lines (suggested fixes are shown) and approve again.")
+                            + "; ".join(g.get("blocking", [])[:4]) + ". Edit the lines (suggested fixes are shown) and approve again, "
+                            "or use Force approve to approve it on your own decision.")
     with SessionLocal() as s:
         x = s.get(Script, sid)
+        d = dict(x.data or {})
+        if force and not g.get("passed"):
+            d["force_approved"] = {"at": datetime.now(timezone.utc).isoformat(),
+                                   "blocking": list(g.get("blocking", []))}
+        else:
+            d.pop("force_approved", None)
+        x.data = d
         x.status = "approved"
         s.commit()
         pid = x.project_id
@@ -582,14 +596,14 @@ def start_project(pid: int):
 
 
 @r.post("/projects/{pid}/stages/{stage}/approve")
-def approve_stage(pid: int, stage: str):
+def approve_stage(pid: int, stage: str, force: bool = False):
     ctx = master.Ctx(pid)
     if stage == "topic_approval":
         ctx.update(topic_approved=True)
     elif stage == "script_approval":
         sid = ctx.data().get("script_id")
         if sid:
-            approve_script(sid)
+            approve_script(sid, force=force)
             return {"ok": True}
     elif stage == "style_choice":
         if not ctx.data().get("style_id"):

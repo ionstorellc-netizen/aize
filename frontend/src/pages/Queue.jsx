@@ -32,6 +32,11 @@ export default function Queue() {
     p.reload()
   }
   const approve = async st => { await act(() => api(`/projects/${pid}/stages/${st}/approve`, { method: 'POST' }), 'Approved, continuing'); p.reload() }
+  const forceApprove = async st => {
+    const what = st === 'script_approval' ? 'this script' : 'this video'
+    if (!window.confirm(`Force approve ${what}?\n\nThe platform guideline issues stay visible, but they will no longer block it. The platforms may still limit reach or remove the video. This is your own decision.`)) return
+    await act(() => api(`/projects/${pid}/stages/${st}/approve?force=true`, { method: 'POST' }), 'Force approved, continuing'); p.reload()
+  }
   const retry = async st => { await act(() => api(`/projects/${pid}/stages/${st}/retry`, { method: 'POST' }), 'Restarted from this stage'); p.reload() }
   const upload = async e => {
     const f = e.target.files[0]; if (!f) return
@@ -94,7 +99,8 @@ export default function Queue() {
               <td><Badge s={s.status} /></td><td className="small" style={{ maxWidth: 560 }}>{s.message}
                 {s.name === 'script_approval' && P.script_id && <div><Link to="/scripts">Open script #{P.script_id} in Script Studio</Link></div>}</td>
               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                {s.status === 'requires_approval' && s.name !== 'style_choice' && s.name !== 'subtitle_generation' && !(s.name === 'avatar_generation' && !P.recording_asset_id && P.avatar_mode === 'own_recording') && <button className="btn sm green" onClick={() => approve(s.name)}>{s.name === 'quality_control' || s.name === 'compliance_check' ? 'Override & approve' : 'Approve'}</button>}{' '}
+                {s.status === 'requires_approval' && s.name !== 'style_choice' && s.name !== 'subtitle_generation' && !(s.name === 'avatar_generation' && !P.recording_asset_id && P.avatar_mode === 'own_recording') && (s.name === 'compliance_check' ? <button className="btn sm danger" onClick={() => forceApprove(s.name)} title="Approve on your own decision; the issues stay listed">Force approve</button> : <button className="btn sm green" onClick={() => approve(s.name)}>{s.name === 'quality_control' ? 'Override & approve' : 'Approve'}</button>)}{' '}
+                {s.status === 'requires_approval' && s.name === 'script_approval' && P.script_id && <><button className="btn sm danger" onClick={() => forceApprove(s.name)} title="Approve even though platform guidelines flag issues; the issues stay listed">Force approve</button>{' '}</>}
                 {['failed', 'completed', 'skipped', 'requires_approval'].includes(s.status) && <button className="btn sm" onClick={() => retry(s.name)}>{s.status === 'failed' ? 'Retry' : 'Re-run from here'}</button>}</td></tr>)}
           </tbody></table>
         </div>

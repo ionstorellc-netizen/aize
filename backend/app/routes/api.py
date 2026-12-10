@@ -1241,3 +1241,66 @@ def set_project_avatar(pid: int, body: ProjectAvatar):
         raise HTTPException(400, "HeyGen has already made this video's avatar take, so the avatar can't change now.")
     ctx.update(avatar_key=body.avatar_key)
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ avatar pronunciation (Roman Urdu voice text)
+class VoiceTry(BaseModel):
+    text: str
+    mode: str | None = None
+    listen: bool = False
+
+
+@r.post("/voice/try")
+def voice_try(body: VoiceTry):
+    """Show (and optionally play) what the avatar would read for a Roman Urdu sentence. Converting uses Claude
+    (a fraction of a cent); listen=true also asks HeyGen for a short audio clip in your voice (a few cents)."""
+    from ..agents import pronounce
+    mode = body.mode if body.mode in pronounce.MODES else None
+    text = body.text.strip()[:600]
+    if not text:
+        raise HTTPException(400, "Type a Roman Urdu sentence first.")
+    try:
+        mode = mode or pronounce.prefs()[0]
+        out = pronounce.convert(text, mode)
+        res = {"mode": mode, "text": out}
+        if body.listen:
+            res["audio_url"] = heygen.speech_sample(out, language=pronounce.heygen_language(mode))
+        return res
+    except StageError as e:
+        raise HTTPException(400, str(e))
+
+
+class VoiceTextIn(BaseModel):
+    text: str | None = None
+    action: str = "save"  # save | make | reset
+
+
+@r.post("/projects/{pid}/voice-text")
+def project_voice_text(pid: int, body: VoiceTextIn):
+    """The exact text the AI avatar will read: make it now (Claude), save your own edit, or reset to automatic."""
+    from ..agents import pronounce
+    ctx = master.Ctx(pid)
+    d = ctx.data()
+    if d.get("heygen_video_id"):
+        raise HTTPException(400, "HeyGen has already made this video's avatar take. Use Retry from the avatar step "
+                                 "with a new take if you want it to speak a changed text.")
+    sc = master.approved_script(ctx)
+    if not sc:
+        raise HTTPException(400, "Attach and approve a script first.")
+    spoken = sc[1].get("spoken_full", "")
+    if body.action == "reset":
+        ctx.update(voice_text=None)
+        return {"ok": True}
+    if body.action == "make":
+        ctx.update(voice_text=None)
+        try:
+            text, mode = pronounce.voice_text_for(ctx, spoken)
+        except StageError as e:
+            raise HTTPException(400, str(e))
+        return {"text": text, "mode": mode}
+    if not (body.text or "").strip():
+        raise HTTPException(400, "The voice text is empty.")
+    mode = pronounce.prefs()[0]
+    ctx.update(voice_text={"text": body.text.strip(), "mode": (d.get("voice_text") or {}).get("mode", mode),
+                           "source": spoken, "edited": True, "key": None})
+    return {"ok": True}

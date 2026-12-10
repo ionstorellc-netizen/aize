@@ -205,7 +205,14 @@ def st_avatar(ctx):
             av = avatars.get(d.get("avatar_key"))
             if av:
                 ctx.log(f"Avatar: {av['name']}")
-            vid = heygen.generate(sc[1]["spoken_full"], project_id=p.id,
+            say = sc[1]["spoken_full"]
+            if video_language() == "roman_urdu":
+                from . import pronounce
+                say, vmode = pronounce.voice_text_for(ctx, say)
+                ctx.log({"hindi": "Avatar reads the Hindi-letter version of your Roman Urdu script (correct Urdu sounds)",
+                         "urdu": "Avatar reads the Urdu-script version of your Roman Urdu script",
+                         "roman": "Avatar reads the Roman Urdu script (tidied spelling + your pronunciation list)"}[vmode])
+            vid = heygen.generate(say, project_id=p.id,
                                   avatar_id=(av or {}).get("look_id"), voice_id=(av or {}).get("voice_id"),
                                   engine=(av or {}).get("engine") or None)
             ctx.update(heygen_video_id=vid, avatar_used=(av or {}).get("name"))

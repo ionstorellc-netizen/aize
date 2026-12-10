@@ -121,6 +121,25 @@ def generate(text, project_id=None, width=1080, height=1920, speed=1.0, avatar_i
     return vid
 
 
+def speech_sample(text, voice_id=None, language=None):
+    """A short audio clip of your voice reading `text` (HeyGen text-to-speech, charged per character, a few cents for a
+    sentence). Returns the audio URL. Used to compare how the avatar pronounces Roman, Hindi-script and Urdu-script text."""
+    if not voice_id:
+        from ..agents import avatars
+        voice_id = (avatars.get() or {}).get("voice_id") or get_secret("HEYGEN_VOICE_ID")
+    if not voice_id:
+        raise StageError("Save your AI avatar (Settings > My AI avatars) first, so the studio knows your voice.")
+    body = {"voice_id": voice_id, "text": text[:600]}
+    if language:
+        body["language"] = language
+    r = httpx.post(f"{BASE}/v3/models/audio/tts", headers=_h(), json=body, timeout=120)
+    d = _check(r, "voice sample").get("data") or {}
+    log_event("heygen", "call", True, f"voice sample ({len(body['text'])} characters)", units=1)
+    if not d.get("audio_url"):
+        raise StageError("HeyGen did not return the audio.")
+    return d["audio_url"]
+
+
 def _status(video_id, project_id=None):
     """(status, video_url, failure) from v3; falls back to v1 for jobs started before the v3 move."""
     r = _get(f"/v3/videos/{video_id}")

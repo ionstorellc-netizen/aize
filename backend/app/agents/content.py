@@ -8,11 +8,20 @@ from ..providers import claude
 from ..util import StageError, has_non_roman, has_cjk
 from .schemas import IdeaList, ScriptOut
 
-VOICE_URDU = """Creator voice: a Pakistani e-commerce mentor speaking natural conversational Urdu/Hindi written in
-ROMAN URDU (Latin letters only, never Urdu or Devanagari script). Keep English e-commerce terms in English:
-Amazon FBA, Amazon FBM, Private Label, Product Hunting, PPC, Shopify, Wholesale, Sourcing, AI Automation,
-Seller Central, listing, supplier, profit margin. Natural spelling, e.g. "Agar aap Amazon pe business start
-karna chahte hain, to yeh mistake mat karna." Energetic, direct to camera, short sentences."""
+VOICE_URDU = """Creator voice: a Pakistani e-commerce mentor talking to camera the way educated Pakistanis really speak
+in a casual video (Lahore/Karachi), written in ROMAN URDU (Latin letters only, never Urdu or Devanagari script).
+- Everyday spoken Urdu, not bookish Urdu and not Hindi: "zaroori", "faida", "mushkil", "istemal", "shukriya",
+  "masla", "asaan", "kamai" (never aavashyak, laabh, kathin, upyog, dhanyavaad, samasya).
+- Code-mix English exactly where Pakistanis do: business words stay English (Amazon FBA, FBM, Private Label, Product
+  Hunting, PPC, Shopify, Wholesale, Sourcing, AI Automation, Seller Central, listing, supplier, profit margin,
+  product, order, customer, budget, start, invest, sale). The grammar and little words stay Urdu.
+- Use the common spoken forms: "hai", "hain", "nahin", "kya", "kyun", "yeh", "woh", "aap", "bohat", "sab se",
+  "toh", "phir", "abhi", "bhi", "achha", "theek", "chahte hain", "karna", "karein", "dekhein".
+  Spell each word the same way every time.
+- Spoken rhythm: short sentences, natural fillers used sparingly ("dekhein", "yaar", "suniye", "asal mein"),
+  addressing "aap" (respectful), never stiff or translated-sounding.
+- Write amounts as words the way you say them ("teen sau dollar", "pachaas percent"); keep names like 1688 as digits.
+Example: "Agar aap Amazon pe business start karna chahte hain, toh pehle yeh ek ghalti mat karna." """
 
 VOICE_EN = """Creator voice: an experienced e-commerce mentor speaking clear, natural, conversational ENGLISH for an
 international English-speaking audience. Use standard e-commerce terms (Amazon FBA, FBM, Private Label, Product

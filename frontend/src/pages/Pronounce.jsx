@@ -50,19 +50,35 @@ export default function PronounceCard({ p, u }) {
 export function VoiceTextPanel({ P, reload }) {
   const vt = P.data?.voice_text
   const [edit, setEdit] = useState(null)
+  const [audio, setAudio] = useState(null)
+  const [busy, setBusy] = useState(false)
   const done = !!P.data?.heygen_video_id
   const make = async () => { try { await act(() => api(`/projects/${P.id}/voice-text`, { method: 'POST', body: { action: 'make' } }), 'Voice text ready'); reload() } catch { } }
   const save = async () => { try { await act(() => api(`/projects/${P.id}/voice-text`, { method: 'POST', body: { action: 'save', text: edit } }), 'Saved: the avatar will read your version'); setEdit(null); reload() } catch { } }
+  const retake = async () => {
+    if (!confirm('Make a new avatar take with the current script and pronunciation? HeyGen charges for it again (about $0.90 for 45 seconds with Avatar III). The video is then edited again automatically.')) return
+    try { await act(() => api(`/projects/${P.id}/new-avatar-take`, { method: 'POST' }), 'Making a new avatar take'); reload() } catch { }
+  }
+  const listen = async () => {
+    if (!confirm('Hear the whole text in your voice before making the video? HeyGen charges a few cents for this audio clip.')) return
+    setBusy(true); try { const r = await act(() => api(`/projects/${P.id}/voice-text`, { method: 'POST', body: { action: 'listen' } })); setAudio(r.audio_url) } catch { } finally { setBusy(false) }
+  }
   const reset = async () => { try { await act(() => api(`/projects/${P.id}/voice-text`, { method: 'POST', body: { action: 'reset' } }), 'Back to automatic'); reload() } catch { } }
   return <div className="card">
     <div className="row between"><h2>What the avatar will say</h2>
-      {!done && <div className="row">
+      <div className="row">
         {edit === null && <button className="btn sm" onClick={make}>{vt ? 'Make again' : 'Make it now'}</button>}
+        {edit === null && vt && <button className="btn sm" disabled={busy} onClick={listen}>{busy ? '…' : 'Listen'}</button>}
         {edit === null && vt && <button className="btn sm" onClick={() => setEdit(vt.text)}>Edit</button>}
         {edit !== null && <><button className="btn sm green" onClick={save}>Save my version</button><button className="btn sm" onClick={() => setEdit(null)}>Cancel</button></>}
-        {vt?.edited && edit === null && <button className="btn sm" onClick={reset}>Use automatic</button>}</div>}</div>
-    <p className="small muted" style={{ marginBottom: 8 }}>Subtitles stay in Roman Urdu. This is the copy sent to HeyGen so your avatar pronounces every word like you do{vt ? ` (${{ hindi: 'Hindi letters', urdu: 'Urdu script', roman: 'Roman' }[vt.mode] || vt.mode}${vt.edited ? ', edited by you' : ''})` : ''}. {done ? 'The avatar take is already made.' : vt ? 'Check it and fix any word before the avatar step runs.' : 'It is made automatically at the avatar step, or press "Make it now" to check it first (uses Claude, a fraction of a cent).'}</p>
+        {vt?.edited && edit === null && <button className="btn sm" onClick={reset}>Use automatic</button>}
+        {done && edit === null && <button className="btn sm primary" onClick={retake}>Make a new avatar take</button>}</div></div>
+    <p className="small muted" style={{ marginBottom: 8 }}>Subtitles stay in Roman Urdu. This is the copy sent to HeyGen so your avatar pronounces every word like you do{vt ? ` (${{ hindi: 'Hindi letters', urdu: 'Urdu script', roman: 'Roman' }[vt.mode] || vt.mode}${vt.edited ? ', edited by you' : ''})` : ''}. {done ? 'This video already has an avatar take, made with the text it had then. Press "Make it now" to see the corrected copy, Listen to check it, then press "Make a new avatar take".' : vt ? 'Check it and fix any word before the avatar step runs.' : 'It is made automatically at the avatar step, or press "Make it now" to check it first (uses Claude, a fraction of a cent).'}</p>
     {edit !== null ? <textarea rows={6} value={edit} onChange={e => setEdit(e.target.value)} style={{ direction: vt?.mode === 'urdu' ? 'rtl' : 'ltr' }} />
-      : vt && <div style={{ whiteSpace: 'pre-wrap', direction: vt.mode === 'urdu' ? 'rtl' : 'ltr', fontSize: 15 }}>{vt.text}</div>}
+      : vt && (vt.pairs?.length ? <div className="row" style={{ flexWrap: 'wrap', gap: 6, direction: vt.mode === 'urdu' ? 'rtl' : 'ltr' }}>
+        {vt.pairs.map(([r, v], i) => <span key={i} style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', padding: '2px 6px', border: '1px solid var(--line, #ddd)', borderRadius: 6 }}><span style={{ fontSize: 16 }}>{v}</span><span className="small dim">{r}</span></span>)}</div>
+        : <div style={{ whiteSpace: 'pre-wrap', direction: vt.mode === 'urdu' ? 'rtl' : 'ltr', fontSize: 15 }}>{vt.text}</div>)}
+    {audio && <audio controls autoPlay src={audio} style={{ width: '100%', marginTop: 8 }} />}
+    {vt?.pairs?.length > 0 && <div className="small dim" style={{ marginTop: 6 }}>Each box shows the word the avatar reads, with your Roman word under it. If a word sounds wrong when you press Listen, add it to Settings → Avatar pronunciation → My pronunciation list (e.g. "de" → "dey"), save, then press Make again.</div>}
   </div>
 }

@@ -87,7 +87,7 @@ export default function Queue() {
               <button className="btn primary" disabled={!sStyle || !sSrc} onClick={() => choose(sStyle, sSrc)}>Start editing</button></div>
           </div>
         })()}
-        {P.avatar_mode === 'heygen' && P.language === 'roman_urdu' && P.script_id && <VoiceTextPanel P={P} reload={p.reload} />}
+        {P.avatar_mode === 'heygen' && P.avatar_speaks_roman_urdu && <VoiceTextPanel P={P} reload={p.reload} />}
         {P.stages.find(s => s.name === 'subtitle_generation' && s.status === 'requires_approval') && <div className="card" style={{ borderColor: 'var(--gold)' }}>
           <h2>Which subtitles should this video have?</h2>
           <p className="small muted" style={{ marginBottom: 12 }}>If you pick a language different from the one you speak, the studio translates your words for the subtitles.</p>

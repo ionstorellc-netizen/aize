@@ -121,7 +121,7 @@ def generate(text, project_id=None, width=1080, height=1920, speed=1.0, avatar_i
     return vid
 
 
-def speech_sample(text, voice_id=None, language=None):
+def speech_sample(text, voice_id=None, language=None, limit=600):
     """A short audio clip of your voice reading `text` (HeyGen text-to-speech, charged per character, a few cents for a
     sentence). Returns the audio URL. Used to compare how the avatar pronounces Roman, Hindi-script and Urdu-script text."""
     if not voice_id:
@@ -129,7 +129,7 @@ def speech_sample(text, voice_id=None, language=None):
         voice_id = (avatars.get() or {}).get("voice_id") or get_secret("HEYGEN_VOICE_ID")
     if not voice_id:
         raise StageError("Save your AI avatar (Settings > My AI avatars) first, so the studio knows your voice.")
-    body = {"voice_id": voice_id, "text": text[:600]}
+    body = {"voice_id": voice_id, "text": text[:limit]}
     if language:
         body["language"] = language
     r = httpx.post(f"{BASE}/v3/models/audio/tts", headers=_h(), json=body, timeout=120)

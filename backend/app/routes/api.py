@@ -57,6 +57,13 @@ def ser_project(p: Project, full=False):
     if full:
         out["data"] = {k: v for k, v in d.items() if k != "edl"}
         out["has_edl"] = "edl" in d
+        if p.avatar_mode == "heygen" and d.get("script_id"):
+            from ..agents import pronounce
+            with SessionLocal() as s2:
+                sc = s2.get(Script, d["script_id"])
+                spoken = (sc.data or {}).get("spoken_full", "") if sc else ""
+            out["avatar_speaks_roman_urdu"] = out["language"] == "roman_urdu" or (
+                out["language"] != "mandarin" and pronounce.is_roman_urdu(spoken))
         qcf = pdir / "qc.json"
         out["qc"] = json.loads(qcf.read_text()) if qcf.exists() else None
         cf = pdir / "compliance.json"
@@ -1275,19 +1282,38 @@ class VoiceTextIn(BaseModel):
     action: str = "save"  # save | make | reset
 
 
+@r.post("/projects/{pid}/new-avatar-take")
+def new_avatar_take(pid: int):
+    """Forget the HeyGen take this video already has and make a new one from the avatar step (spends HeyGen credit)."""
+    ctx = master.Ctx(pid)
+    if ctx.project().avatar_mode != "heygen":
+        raise HTTPException(400, "This video uses your own recording, not the AI avatar.")
+    ctx.update(heygen_video_id=None, avatar_used=None, final_approved=False, qc_override=False, compliance_override=False)
+    reset_from(pid, "avatar_generation")
+    return {"job_id": enqueue("pipeline", project_id=pid)}
+
+
 @r.post("/projects/{pid}/voice-text")
 def project_voice_text(pid: int, body: VoiceTextIn):
     """The exact text the AI avatar will read: make it now (Claude), save your own edit, or reset to automatic."""
     from ..agents import pronounce
     ctx = master.Ctx(pid)
     d = ctx.data()
-    if d.get("heygen_video_id"):
-        raise HTTPException(400, "HeyGen has already made this video's avatar take. Use Retry from the avatar step "
-                                 "with a new take if you want it to speak a changed text.")
     sc = master.approved_script(ctx)
     if not sc:
         raise HTTPException(400, "Attach and approve a script first.")
     spoken = sc[1].get("spoken_full", "")
+    if body.action == "listen":
+        vt = d.get("voice_text") or {}
+        if not vt.get("text"):
+            raise HTTPException(400, "Press 'Make it now' first.")
+        from ..agents import avatars
+        av = avatars.get(d.get("avatar_key")) or {}
+        try:
+            return {"audio_url": heygen.speech_sample(vt["text"], voice_id=av.get("voice_id"), limit=4900,
+                                                      language=pronounce.heygen_language(vt.get("mode")))}
+        except StageError as e:
+            raise HTTPException(400, str(e))
     if body.action == "reset":
         ctx.update(voice_text=None)
         return {"ok": True}
@@ -1302,5 +1328,5 @@ def project_voice_text(pid: int, body: VoiceTextIn):
         raise HTTPException(400, "The voice text is empty.")
     mode = pronounce.prefs()[0]
     ctx.update(voice_text={"text": body.text.strip(), "mode": (d.get("voice_text") or {}).get("mode", mode),
-                           "source": spoken, "edited": True, "key": None})
+                           "source": spoken, "edited": True, "key": None, "pairs": []})
     return {"ok": True}

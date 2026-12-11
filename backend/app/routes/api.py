@@ -1271,7 +1271,7 @@ def voice_try(body: VoiceTry):
         out = pronounce.convert(text, mode)
         res = {"mode": mode, "text": out}
         if body.listen:
-            res["audio_url"] = heygen.speech_sample(out, language=pronounce.heygen_language(mode))
+            res["audio_url"] = media_url(heygen.speech_sample(out, language=pronounce.heygen_language(mode)))
         return res
     except StageError as e:
         raise HTTPException(400, str(e))
@@ -1310,8 +1310,8 @@ def project_voice_text(pid: int, body: VoiceTextIn):
         from ..agents import avatars
         av = avatars.get(d.get("avatar_key")) or {}
         try:
-            return {"audio_url": heygen.speech_sample(vt["text"], voice_id=av.get("voice_id"), limit=4900,
-                                                      language=pronounce.heygen_language(vt.get("mode")))}
+            return {"audio_url": media_url(heygen.speech_sample(vt["text"], voice_id=av.get("voice_id"), limit=4900,
+                                                                language=pronounce.heygen_language(vt.get("mode"))))}
         except StageError as e:
             raise HTTPException(400, str(e))
     if body.action == "reset":

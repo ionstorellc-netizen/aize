@@ -123,21 +123,35 @@ def generate(text, project_id=None, width=1080, height=1920, speed=1.0, avatar_i
 
 def speech_sample(text, voice_id=None, language=None, limit=600):
     """A short audio clip of your voice reading `text` (HeyGen text-to-speech, charged per character, a few cents for a
-    sentence). Returns the audio URL. Used to compare how the avatar pronounces Roman, Hindi-script and Urdu-script text."""
+    sentence). Returns the local path of the downloaded mp3. Used to compare how the avatar pronounces Roman, Hindi-script and Urdu-script text."""
     if not voice_id:
         from ..agents import avatars
         voice_id = (avatars.get() or {}).get("voice_id") or get_secret("HEYGEN_VOICE_ID")
     if not voice_id:
         raise StageError("Save your AI avatar (Settings > My AI avatars) first, so the studio knows your voice.")
-    body = {"voice_id": voice_id, "text": text[:limit]}
+    body = {"voice_id": voice_id, "text": text[:limit], "output_format": {"encoding": "mp3"}}
     if language:
         body["language"] = language
     r = httpx.post(f"{BASE}/v3/models/audio/tts", headers=_h(), json=body, timeout=120)
     d = _check(r, "voice sample").get("data") or {}
-    log_event("heygen", "call", True, f"voice sample ({len(body['text'])} characters)", units=1)
+    log_event("heygen", "call", True, f"voice sample ({len(body['text'])} characters): {d.get('audio_url')}", units=1)
     if not d.get("audio_url"):
         raise StageError("HeyGen did not return the audio.")
-    return d["audio_url"]
+    # Keep a local copy: the browser plays it from the studio (HeyGen's link can expire or refuse direct playback).
+    import hashlib
+    from ..config import STORAGE
+    out_dir = STORAGE / "voice_samples"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / (hashlib.sha1(d["audio_url"].encode()).hexdigest()[:16] + ".mp3")
+    with httpx.stream("GET", d["audio_url"], follow_redirects=True, timeout=120) as dl:
+        if dl.status_code >= 400:
+            raise StageError(f"Could not download the voice sample from HeyGen ({dl.status_code}).")
+        with open(dest, "wb") as fh:
+            for chunk in dl.iter_bytes(1 << 16):
+                fh.write(chunk)
+    if dest.stat().st_size < 1000:
+        raise StageError("HeyGen returned an empty voice sample. Try again in a minute.")
+    return dest
 
 
 def _status(video_id, project_id=None):

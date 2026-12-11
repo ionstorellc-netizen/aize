@@ -31,6 +31,8 @@ DEFAULT_PREFERENCES = {
     "keep_every_word": True,           # never cut, trim or remove pauses from the speech (own recordings and AI avatar)
     "ask_style_each_video": True,      # pause before editing and ask which reference to copy + B-roll source
     "broll_source_default": "mix",     # stock | mine | mix (used when not asking)
+    "avatar_voice_script": "hindi",  # what the AI avatar reads for Roman Urdu videos: hindi | urdu | roman (see agents/pronounce.py)
+    "pronunciations": [],            # [{"write": "FBA", "say": "ef bee ay"}] how a word must be spoken by the avatar
     "heygen_engine": "avatar_iii",  # avatar_iii (cheaper) | avatar_iv | heygen-avatar-6 (newest)
     "whisper_prompt": "Toh dosto, aaj hum baat karenge Amazon FBA, private label, product hunting aur China sourcing ke baare mein. Agar aap business start karna chahte hain to yeh video zaroor dekhein.",
 }

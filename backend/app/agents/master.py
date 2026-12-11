@@ -205,10 +205,20 @@ def st_avatar(ctx):
             av = avatars.get(d.get("avatar_key"))
             if av:
                 ctx.log(f"Avatar: {av['name']}")
-            vid = heygen.generate(sc[1]["spoken_full"], project_id=p.id,
+            say = sc[1]["spoken_full"]
+            from . import pronounce
+            if video_language() == "roman_urdu" or (video_language() != "mandarin" and pronounce.is_roman_urdu(say)):
+                say, vmode = pronounce.voice_text_for(ctx, say)
+                ctx.log({"hindi": "Avatar reads the Hindi-letter version of your Roman Urdu script (correct Urdu sounds)",
+                         "urdu": "Avatar reads the Urdu-script version of your Roman Urdu script",
+                         "roman": "Avatar reads the Roman Urdu script (tidied spelling + your pronunciation list)"}[vmode])
+            vid = heygen.generate(say, project_id=p.id,
                                   avatar_id=(av or {}).get("look_id"), voice_id=(av or {}).get("voice_id"),
                                   engine=(av or {}).get("engine") or None)
             ctx.update(heygen_video_id=vid, avatar_used=(av or {}).get("name"))
+        else:
+            ctx.log("Using the avatar take HeyGen already made for this video (no new credit). To record it again with the "
+                    "current script and pronunciation, press 'Make a new avatar take' on the project page.")
         ctx.log(f"HeyGen video {vid} rendering")
         heygen.wait(vid, raw, project_id=p.id, on_status=lambda s_: ctx.log(f"HeyGen status: {s_}"))
         with SessionLocal() as s:
@@ -226,6 +236,11 @@ def st_avatar(ctx):
     ctx.log("Preparing the video (1080x1920, 30 fps)")
     R.normalize_source(raw, norm)
     lang = video_language()
+    if p.avatar_mode == "heygen" and lang == "english":
+        from . import pronounce
+        sc = approved_script(ctx)
+        if sc and pronounce.is_roman_urdu(sc[1].get("spoken_full", "")):
+            lang = "roman_urdu"  # project set to English but the script is Roman Urdu: hear it as Roman Urdu
     ctx.log(f"Transcribing (word timestamps, {SPOKEN_NAMES.get(lang, lang)})")
     if lang == "mandarin":
         tr = T.transcribe(norm, ctx.dir, roman=False, language="zh", prompt="以下是普通话的句子，使用简体中文。")
